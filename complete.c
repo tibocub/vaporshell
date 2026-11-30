@@ -3,8 +3,8 @@
  * command position the
  * word is completed against shell builtins, tbx applets and the executables
  * in /bin and $PATH; anywhere else it is completed as a file name, with a
- * trailing '/' on directories. Quoting is only minimally understood (a
- * leading quote is skipped, spaces in inserted names are backslash-escaped).
+ * trailing '/' on directories. The word is unquoted as the shell would, and
+ * what is inserted is escaped for the quote the cursor is in.
  */
 
 #include <nuttx/config.h>
@@ -134,29 +134,58 @@ static void cands_add(struct cands_s *c, const char *prefix, const char *name,
   c->n++;
 }
 
-/* The text that completes a word with `name`: spaces escaped, the suffix after
- * it, and the first `skip` bytes (what was already typed) left off. malloc()'d,
- * NULL if memory ran out.
+/* The text that completes a word with `name`: its first `skip` bytes (already
+ * typed) left off, the rest escaped for `quote` (0, '\'' or '"'; with
+ * VASH_Q_RAW it goes in as it is), then the suffix, which closes the quote
+ * unless the word goes on (a directory). malloc()'d, NULL if memory ran out.
+ * shortcut: '~' is never escaped, a file called like "~user" would expand.
  */
 
-char *vash_comp_tail(const char *name, char suffix, size_t skip)
+char *vash_comp_tail(const char *name, char suffix, size_t skip, int quote)
 {
-  char *full = malloc(strlen(name) * 2 + 2);
-  char *d = full;
+  size_t n = strlen(name);
+  char q = (char)(quote & 0xff);
+  char *full;
+  char *d;
+  size_t i = skip < n ? skip : n;
 
+  full = d = malloc((n - i) * 4 + 3);
   if (full == NULL)
     {
       return NULL;
     }
 
-  for (; *name != '\0'; name++)
+  for (; i < n; i++)
     {
-      if (*name == ' ')
+      char ch = name[i];
+
+      if ((quote & VASH_Q_RAW) == 0)
         {
-          *d++ = '\\';
+          if (q == '\'' && ch == '\'')
+            {
+              d = stpcpy(d, "'\\'");            /* close, \' , and the ch below reopens */
+            }
+          else if (q == '"' && strchr("$`\"\\", ch) != NULL)
+            {
+              *d++ = '\\';
+            }
+          else if (q == 0 && ch == '\n')
+            {
+              d = stpcpy(d, "'\n'");            /* a backslash would join the lines */
+              continue;
+            }
+          else if (q == 0 && (strchr(" \t\\'\"`$&;|<>()*?[]{}!", ch) != NULL || (ch == '#' && i == 0)))
+            {
+              *d++ = '\\';
+            }
         }
 
-      *d++ = *name;
+      *d++ = ch;
+    }
+
+  if (suffix == ' ' && q != 0)
+    {
+      *d++ = q;
     }
 
   if (suffix != '\0')
@@ -165,12 +194,6 @@ char *vash_comp_tail(const char *name, char suffix, size_t skip)
     }
 
   *d = '\0';
-  if (skip > (size_t)(d - full))
-    {
-      skip = (size_t)(d - full);
-    }
-
-  memmove(full, full + skip, (size_t)(d - full) - skip + 1);
   return full;
 }
 
@@ -591,7 +614,9 @@ struct gen_s
   int len;
   const char *word;             /* unescaped */
   const char *prev;             /* start of the blanks before the word */
+  const char *cmd;              /* where the word's command starts */
   bool is_cmd;                  /* in command position */
+  bool var;                     /* the word is a $NAME being typed */
   bool whole_word;              /* candidates stand for the whole word (variables, specs) */
   bool by_spec;                 /* a spec answered: no looser matching */
 };
@@ -602,7 +627,7 @@ static void generate(struct cands_s *c, struct gen_s *g)
 
   g->whole_word = false;
   g->by_spec = false;
-  if (word[0] == '$')
+  if (g->var)
     {
       /* $NAME or ${NAME: the names of the shell's variables */
 
@@ -640,16 +665,11 @@ static void generate(struct cands_s *c, struct gen_s *g)
     {
       if (!g->is_cmd && c->mode == 0)
         {
-          /* The command this word belongs to: from after the last | ; & ( */
+          /* The command this word belongs to */
 
-          const char *cs = g->prev;
+          const char *cs = g->cmd;
           char cmd[128];
           size_t cl;
-
-          while (cs > g->line && strchr("|;&(", cs[-1]) == NULL)
-            {
-              cs--;
-            }
 
           while (*cs == ' ' || *cs == '\t')
             {
@@ -725,8 +745,10 @@ static int complete_glob(const char *line, int len, const char *raw, const char 
   int i;
   int n;
 
-  if ((raw > line && (raw[-1] == '"' || raw[-1] == '\'')) ||
-      memchr(raw, '\\', (size_t)(line + len - raw)) != NULL ||
+  size_t rawlen = (size_t)(line + len - raw);
+
+  if (memchr(raw, '"', rawlen) != NULL || memchr(raw, '\'', rawlen) != NULL ||
+      memchr(raw, '\\', rawlen) != NULL ||
       !pat_has_glob(word, NULL, strlen(word)))
     {
       return 0;
@@ -769,7 +791,7 @@ static int complete_glob(const char *line, int len, const char *raw, const char 
       char *tail;
 
       stat_tilde(fv.v[0], &st);
-      tail = vash_comp_tail(fv.v[0], S_ISDIR(st.st_mode) ? '/' : ' ', 0);
+      tail = vash_comp_tail(fv.v[0], S_ISDIR(st.st_mode) ? '/' : ' ', 0, 0);
       if (tail != NULL)
         {
           snprintf(ins, (size_t)inslen, "%s", tail);
@@ -790,19 +812,119 @@ static int complete_glob(const char *line, int len, const char *raw, const char 
   return n;
 }
 
+/* The word under the cursor, found by reading line[0..len) from the start the
+ * way the shell would: quotes and backslashes are removed from it.
+ * shortcut: $'...', quotes inside "$(...)" and here-document bodies are not
+ * understood; use the lexer's word rules (wordscan.c) if that ever matters.
+ */
+
+struct scan_s
+{
+  size_t start;                 /* where the word starts in the line */
+  size_t head;                  /* the same, past an opening quote */
+  size_t base;                  /* past its last '/' (and a quote opening there) */
+  size_t cmd;                   /* where its command starts: after the last ; & | ( */
+  size_t len;                   /* of the unquoted word */
+  char headq;                   /* the quote open at head, base, and the cursor */
+  char baseq;
+  char q;
+  bool toolong;
+};
+
+static void scan_word(const char *line, size_t len, char *word, size_t size, struct scan_s *s)
+{
+  size_t i;
+
+  memset(s, 0, sizeof(*s));
+  for (i = 0; i < len; i++)
+    {
+      char ch = line[i];
+
+      if (ch == '\\' && s->q != '\'')
+        {
+          if (i + 1 >= len)
+            {
+              break;
+            }
+
+          if (s->q != '"' || strchr("$`\"\\\n", line[i + 1]) != NULL)
+            {
+              ch = line[++i];
+              if (ch == '\n')
+                {
+                  continue;
+                }
+            }
+        }
+      else if (s->q != 0 ? ch == s->q : ch == '\'' || ch == '"')
+        {
+          char q = s->q != 0 ? '\0' : ch;
+
+          if (s->head == i)
+            {
+              s->head = i + 1;
+              s->headq = q;
+            }
+
+          if (s->base == i)
+            {
+              s->base = i + 1;
+              s->baseq = q;
+            }
+
+          s->q = q;
+          continue;
+        }
+      else if (s->q == 0 && ch == '#' && i == s->start && memchr(line + i, '\n', len - i) != NULL)
+        {
+          i = (size_t)((const char *)memchr(line + i, '\n', len - i) - line) - 1;    /* a comment */
+          continue;
+        }
+      else if (s->q == 0 && strchr(" \t\n;&|<>()", ch) != NULL)
+        {
+          s->len = 0;
+          s->toolong = false;
+          s->start = s->head = s->base = i + 1;
+          s->headq = s->baseq = 0;
+          if (strchr(";&|(\n", ch) != NULL)
+            {
+              s->cmd = i + 1;
+            }
+
+          continue;
+        }
+
+      if (s->len + 1 >= size)
+        {
+          s->toolong = true;
+          continue;
+        }
+
+      word[s->len++] = ch;
+      if (ch == '/')
+        {
+          s->base = i + 1;
+          s->baseq = s->q;
+        }
+    }
+
+  word[s->len] = '\0';
+}
+
 /* Complete the word before the cursor. If nothing starts with it, names that
  * start with it in another case are tried, then names that contain it (in either
  * case): those replace what was typed, which is *del bytes before the cursor.
  */
 
 int vash_complete(const char *line, int len, char *ins, int inslen, int *del,
-                size_t *skip, vash_comp_cand_f list, void *ctx)
+                size_t *skip, int *quote, vash_comp_cand_f list, void *ctx)
 {
+  struct scan_s s;
   struct cands_s c;
   struct gen_s g;
   size_t have;
   char word[VASH_PATH_MAX];
-  const char *w = line + len;
+  const char *w;
   size_t wlen;
   size_t base_off;
   int i;
@@ -814,44 +936,15 @@ int vash_complete(const char *line, int len, char *ins, int inslen, int *del,
   *del = 0;
   *skip = 0;
 
-  /* The word under the cursor: back to the last unescaped space. */
-
-  while (w > line && !(w[-1] == ' ' && (w - 1 == line || w[-2] != '\\')) &&
-         w[-1] != '\t' && w[-1] != '\n')
-    {
-      w--;
-    }
-
-  if (*w == '"' || *w == '\'')
-    {
-      w++;
-    }
-
-  wlen = (size_t)(line + len - w);
-  if (wlen >= sizeof(word))
+  *quote = 0;
+  scan_word(line, (size_t)len, word, sizeof(word), &s);
+  if (s.toolong)
     {
       return 0;
     }
 
-  /* Unescape "\ " while copying */
-
-  {
-    size_t o = 0;
-    size_t k;
-
-    for (k = 0; k < wlen; k++)
-      {
-        if (w[k] == '\\' && k + 1 < wlen && w[k + 1] == ' ')
-          {
-            continue;
-          }
-
-        word[o++] = w[k];
-      }
-
-    word[o] = '\0';
-    wlen = o;
-  }
+  w = line + s.start;
+  wlen = s.len;
 
   /* Command position: first word, or right after | ; & ( */
 
@@ -864,7 +957,9 @@ int vash_complete(const char *line, int len, char *ins, int inslen, int *del,
   g.line = line;
   g.len = len;
   g.word = word;
-  g.is_cmd = g.prev == line || strchr("|;&(\n", g.prev[-1]) != NULL;
+  g.cmd = line + s.cmd;
+  g.var = word[0] == '$' && line[s.head] == '$' && s.headq != '\'';
+  g.is_cmd = g.prev <= g.cmd;
   if (!g.is_cmd)                           /* after "then", "do", "if"...: a command again */
     {
       static const char *const kw[] = { "if", "then", "else", "elif", "do", "while", "until",
@@ -949,28 +1044,24 @@ int vash_complete(const char *line, int len, char *ins, int inslen, int *del,
     have = wlen - base_off;
   }
 
+  *quote = s.q;
   if (c.mode > 0 && n > 0)
     {
-      /* Looser matches replace the typed text: count its raw bytes (a "\ "
-       * is two) back from the cursor.
-       */
+      /* Looser matches replace the typed text, from where the names go */
 
-      size_t left = have;
-      const char *r = line + len;
-
-      while (left > 0 && r > line)
-        {
-          r -= (r[-1] == ' ' && r - 1 > line && r[-2] == '\\') ? 2 : 1;
-          left--;
-        }
-
-      *del = (int)(line + len - r);
+      *del = len - (int)(g.whole_word ? s.head : s.base);
+      *quote = g.whole_word ? s.headq : s.baseq;
       have = 0;
+    }
+
+  if (g.var)
+    {
+      *quote |= VASH_Q_RAW;             /* "$NAME" is meant to expand */
     }
 
   if (n == 1)
     {
-      char *tail = vash_comp_tail(c.e[0].name, c.e[0].suffix, have);
+      char *tail = vash_comp_tail(c.e[0].name, c.e[0].suffix, have, *quote);
 
       if (tail != NULL)
         {
@@ -996,22 +1087,18 @@ int vash_complete(const char *line, int len, char *ins, int inslen, int *del,
           common = k;
         }
 
-      if (c.mode == 0 && common > have && common - have < (size_t)inslen - 1)
+      if (c.mode == 0 && common > have)
         {
-          size_t o = 0;
-          size_t k;
+          char *name = strndup(c.e[0].name, common);
+          char *tail = name != NULL ? vash_comp_tail(name, '\0', have, *quote) : NULL;
 
-          for (k = have; k < common; k++)
+          if (tail != NULL && strlen(tail) < (size_t)inslen)
             {
-              if (c.e[0].name[k] == ' ')
-                {
-                  ins[o++] = '\\';
-                }
-
-              ins[o++] = c.e[0].name[k];
+              strcpy(ins, tail);
             }
 
-          ins[o] = '\0';
+          free(tail);
+          free(name);
         }
 
       *skip = have;

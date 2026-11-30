@@ -242,9 +242,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
           char ins[1024];
           int del;
           size_t skip;
+          int quote;
 
           vash_commands_refresh();
-          vash_complete(s, (int)(size - 1), ins, sizeof(ins), &del, &skip, cand, NULL);
+          vash_complete(s, (int)(size - 1), ins, sizeof(ins), &del, &skip, &quote, cand, NULL);
         }
 
         break;

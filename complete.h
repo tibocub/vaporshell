@@ -9,7 +9,7 @@ typedef void (*vash_comp_list_f)(void *ctx, const char *name, const char *desc);
 
 /* A candidate of vash_complete(): the callback KEEPS name and desc (malloc'd; desc may
  * be NULL) and frees them. What completes the word with it is
- * vash_comp_tail(name, suffix, skip) with the *skip vash_complete() returned.
+ * vash_comp_tail(name, suffix, skip, quote) with the *skip and *quote vash_complete() returned.
  */
 
 typedef void (*vash_comp_cand_f)(void *ctx, char *name, char *desc, char suffix);
@@ -32,6 +32,8 @@ typedef void (*vash_comp_cand_f)(void *ctx, char *name, char *desc, char suffix)
  * (see compgen.c, compfish.c). Returns 0 if the command has none, else
  * VASH_SPEC_FOUND, plus VASH_SPEC_EXCLUSIVE if files should not be offered as well.
  */
+
+#define VASH_Q_RAW 0x100        /* in *quote: insert without escaping */
 
 #define VASH_SPEC_FOUND     1
 #define VASH_SPEC_EXCLUSIVE 2
@@ -59,19 +61,19 @@ void vash_each_path_command(void (*fn)(const char *name, void *arg), void *arg);
 
 #ifdef VASH_NO_COMPLETION
 /* No completion in this build (config/Kconfig): the editor's Tab finds nothing. */
-static inline char *vash_comp_tail(const char *name, char suffix, size_t skip)
-{ (void)name; (void)suffix; (void)skip; return NULL; }
+static inline char *vash_comp_tail(const char *name, char suffix, size_t skip, int quote)
+{ (void)name; (void)suffix; (void)skip; (void)quote; return NULL; }
 static inline void vash_commands_refresh(void) {}
 static inline bool vash_is_command(const char *name) { (void)name; return true; }
 static inline int vash_complete(const char *line, int len, char *ins, int inslen, int *del,
-                                size_t *skip, vash_comp_cand_f list, void *ctx)
-{ (void)line; (void)len; (void)ins; (void)inslen; (void)del; (void)skip; (void)list; (void)ctx; return 0; }
+                                size_t *skip, int *quote, vash_comp_cand_f list, void *ctx)
+{ (void)line; (void)len; (void)ins; (void)inslen; (void)del; (void)skip; (void)quote; (void)list; (void)ctx; return 0; }
 #else
-char *vash_comp_tail(const char *name, char suffix, size_t skip);
+char *vash_comp_tail(const char *name, char suffix, size_t skip, int quote);
 void vash_commands_refresh(void);
 bool vash_is_command(const char *name);
 int vash_complete(const char *line, int len, char *ins, int inslen, int *del,
-                  size_t *skip, vash_comp_cand_f list, void *ctx);
+                  size_t *skip, int *quote, vash_comp_cand_f list, void *ctx);
 #endif
 
 #endif

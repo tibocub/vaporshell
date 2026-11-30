@@ -533,6 +533,32 @@ def _():
     s.close()
 
 
+@test("Tab escapes special characters and respects an open quote")
+def _():
+    d = os.path.join(TMP, "quoting"); os.makedirs(os.path.join(d, "my dir"), exist_ok=True)
+    for n in ("Doom (v1).zip", "Doom II (v2).zip", "it's $x.txt", "my dir/f(1)"):
+        open(os.path.join(d, n), "w").close()
+    s = shell(cwd=d, env={"VASH_AUTOSUGGEST": "0"})
+    for typed, want in (("ls Doom\\ \\(", "ls Doom\\ \\(v1\\).zip"),
+                        ("ls Doom\\ I", "ls Doom\\ II\\ \\(v2\\).zip"),
+                        ('ls "Doom (', 'ls "Doom (v1).zip"'),
+                        ("ls 'Doom I", "ls 'Doom II (v2).zip'"),
+                        ('ls "doom (', 'ls "Doom (v1).zip"'),
+                        ("ls it", "ls it\\'s\\ \\$x.txt"),
+                        ('ls "it', 'ls "it\'s \\$x.txt"'),
+                        ("ls 'it", "ls 'it'\\''s $x.txt'"),
+                        ('ls "my d', 'ls "my dir/'),
+                        ('ls "my dir"/f', 'ls "my dir"/f\\(1\\)'),
+                        ('ls "Doo', 'ls "Doom '),
+                        ("ls>Doom\\ I", "ls>Doom\\ II\\ \\(v2\\).zip")):
+        s.send(CTRL("U")); s.type(typed); s.send("\t")
+        assert s.screen()[0] == ("$ " + want).rstrip(), (typed, s.screen())
+        s.send(CTRL("C")); s.send(CTRL("L"))
+    s.type('ls "Doom'); s.send("\t"); s.send("\t"); s.send("\t")        # the menu keeps the quote
+    assert s.screen()[0] == '$ ls "Doom (v1).zip"', s.screen()
+    s.close()
+
+
 @test("menu scrolls when it does not fit")
 def _():
     d = os.path.join(TMP, "lots"); os.makedirs(d, exist_ok=True)

@@ -135,6 +135,7 @@ struct menu_s                   /* the completion menu under the line */
   char **desc;                  /* one line about it, or NULL; any: one column */
   char *suffix;                 /* what follows the name once chosen */
   size_t skip;                  /* of its text, the bytes already typed */
+  int quote;                    /* how to escape it (vash_comp_tail) */
   bool failed;                  /* memory ran out while it was filled */
   bool has_desc;
   int n;
@@ -1727,7 +1728,7 @@ static void menu_choose(struct ed_s *e, int sel)
   erase(e, m->at, m->at + m->inslen, false, false);
   e->pos = m->at;
   {
-    char *tail = vash_comp_tail(m->name[sel], m->suffix[sel], m->skip);
+    char *tail = vash_comp_tail(m->name[sel], m->suffix[sel], m->skip, m->quote);
 
     m->inslen = tail != NULL ? strlen(tail) : 0;
     if (tail != NULL)
@@ -1762,6 +1763,7 @@ static void complete(struct ed_s *e, int dir)
   char ins[128];
   int del;
   size_t skip;
+  int quote;
   int n;
 
   if (e->menu.n > 0)
@@ -1776,7 +1778,7 @@ static void complete(struct ed_s *e, int dir)
 
     memcpy(all, g_ctx != NULL ? g_ctx : "", g_ctxlen);
     memcpy(all + g_ctxlen, text(e), tl + 1);
-    n = vash_complete(all, (int)(g_ctxlen + e->pos), ins, sizeof(ins), &del, &skip, cand_cb, &e->menu);
+    n = vash_complete(all, (int)(g_ctxlen + e->pos), ins, sizeof(ins), &del, &skip, &quote, cand_cb, &e->menu);
     free(all);
   }
 
@@ -1804,6 +1806,7 @@ static void complete(struct ed_s *e, int dir)
       e->menu.sel = -1;
       e->menu.del = (size_t)del;
       e->menu.skip = skip;
+      e->menu.quote = quote;
     }
   else
     {
