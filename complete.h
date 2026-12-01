@@ -16,7 +16,7 @@ typedef void (*vash_comp_cand_f)(void *ctx, char *name, char *desc, char suffix)
 
 
 /* Complete the word at the end of line[0..len). The text to insert goes to
- * 'ins' (the common part of all candidates); every candidate is passed to
+ * 'ins' (the common part of all candidates; line[len] must be readable); every candidate is passed to
  * list() with the text that would complete it. Returns the number of candidates.
  *
  * If nothing starts with the word, names that match it more loosely are used (the
@@ -33,7 +33,11 @@ typedef void (*vash_comp_cand_f)(void *ctx, char *name, char *desc, char suffix)
  * VASH_SPEC_FOUND, plus VASH_SPEC_EXCLUSIVE if files should not be offered as well.
  */
 
-#define VASH_Q_RAW 0x100        /* in *quote: insert without escaping */
+/* Flags in *quote, beside the quote character */
+
+#define VASH_Q_RAW    0x100     /* insert without escaping */
+#define VASH_Q_CLOSED 0x200     /* the closing quote is already after the cursor */
+#define VASH_Q_TILDE  0x400     /* escape a leading '~' */
 
 #define VASH_SPEC_FOUND     1
 #define VASH_SPEC_EXCLUSIVE 2

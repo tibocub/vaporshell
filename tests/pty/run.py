@@ -559,6 +559,32 @@ def _():
     s.close()
 
 
+@test("Tab round trip: what is run gets exactly the file name")
+def _():
+    d = os.path.join(TMP, "roundtrip"); os.makedirs(os.path.join(d, "sub"), exist_ok=True)
+    for n in ("bang!x", "~root", "sub/my file", "it's", "x\u00e91", "x\u00e82"):
+        open(os.path.join(d, n), "w").close()
+    s = shell(cwd=d, env={"VASH_AUTOSUGGEST": "0", "D": d})
+    s.type("a() { printf '%s\\0' \"$@\" > .out; }"); s.send(ENTER)
+    for typed, left, tabs, want in (
+            ('a "ban', 0, 1, "bang!x"), ("a $'ban", 0, 1, "bang!x"), ("a $'it", 0, 1, "it's"),
+            ('a "ban"', 1, 1, "bang!x"), ("a \\~r", 0, 1, "~root"),
+            ("a $D/sub/my", 0, 1, d + "/sub/my file"), ('a "${D}"/sub/my', 0, 1, d + "/sub/my file"),
+            ("a --f=sub/my", 0, 1, "--f=sub/my file"), ("a if=ban", 0, 1, "if=bang!x"), ("a x", 0, 2, "x\u00e82")):
+        s.send(CTRL("U")); s.type(typed)
+        for _ in range(left):
+            s.send(LEFT)
+        for _ in range(tabs):
+            s.send("\t")
+        s.send(END); s.send(ENTER)
+        got = open(os.path.join(d, ".out"), "rb").read().decode().split("\0")[:-1]
+        os.remove(os.path.join(d, ".out"))
+        assert got == [want], (typed, got, s.screen())
+    s.type('a "$(echo sub/my'); s.send("\t")                 # inside "$(", a new word
+    assert s.screen()[-1].endswith('a "$(echo sub/my\\ file'), s.screen()
+    s.close()
+
+
 @test("menu scrolls when it does not fit")
 def _():
     d = os.path.join(TMP, "lots"); os.makedirs(d, exist_ok=True)
