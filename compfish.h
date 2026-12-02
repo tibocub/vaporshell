@@ -40,6 +40,6 @@ void vash_fish_free(void);
 
 /* compgen.c: COMP_WORDS & co. for a condition or a -F function. */
 
-void vash_set_comp_vars(const char *line, int point);
+char *vash_set_comp_vars(const char *line, int point);   /* returns the previous word, malloc'd */
 
 #endif

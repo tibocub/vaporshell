@@ -35,7 +35,7 @@ def have(sym):
 # Tests that need a feature a configuration may leave out: feature -> substrings of test names.
 NEEDS = {
     "COMPLETION_PROG": ["an optional spec file", "bash_completion:", "complete -W", "specs load lazily",
-                        "generated .vash specs", "kill -<Tab>", "Tab completes jobs"],
+                        "generated .vash specs", "kill -<Tab>", "Tab completes jobs", "COMP_WORDS"],
     "COMPLETION_FISH": ["fish-style complete"],
 }
 
@@ -582,6 +582,33 @@ def _():
         assert got == [want], (typed, got, s.screen())
     s.type('a "$(echo sub/my'); s.send("\t")                 # inside "$(", a new word
     assert s.screen()[-1].endswith('a "$(echo sub/my\\ file'), s.screen()
+    s.close()
+
+
+@test("COMP_WORDS, COMP_CWORD, COMP_LINE and $3 are what bash gives a complete -F function")
+def _():
+    d = os.path.join(TMP, "compwords"); os.makedirs(d, exist_ok=True)
+    s = shell(cwd=d, env={"VASH_AUTOSUGGEST": "0"})
+    s.type("_f() { { printf '[%s]' \"${COMP_WORDS[@]}\"; printf ' C=%s L=<%s> P=%s 3=<%s>\\n' \"$COMP_CWORD\" \"$COMP_LINE\" \"$COMP_POINT\" \"$3\"; } > out; COMPREPLY=(); }; complete -F _f x")
+    s.send(ENTER)
+    for typed, left, want in (
+            ('x a "b c" d', 0, '[x][a]["b c"][d] C=3 L=<x a "b c" d> P=11 3=<"b c">'),
+            ("x --f=foo", 0, "[x][--f][=][foo] C=3 L=<x --f=foo> P=9 3=<=>"),
+            ("x a==b", 0, "[x][a][==][b] C=3 L=<x a==b> P=6 3=<==>"),
+            ("x a b; x c d", 0, "[x][c][d] C=2 L=<x c d> P=5 3=<c>"),
+            ("x a b; y", 5, "[x][a][b] C=1 L=<x a b> P=3 3=<x>"),
+            ("x a  b", 2, "[x][a][][b] C=2 L=<x a  b> P=4 3=<a>"),
+            ("x a ", 0, "[x][a][] C=2 L=<x a > P=4 3=<a>"),
+            ("x $(y z) w", 0, "[x][$(y z)][w] C=2 L=<x $(y z) w> P=10 3=<$(y z)>"),
+            ("x 'a b'c d", 0, "[x]['a b'c][d] C=2 L=<x 'a b'c d> P=10 3=<'a b'c>"),
+            ("x a\\ b c", 0, "[x][a\\ b][c] C=2 L=<x a\\ b c> P=8 3=<a\\ b>")):
+        s.send(END); s.send(CTRL("U")); s.type(typed)
+        for _ in range(left):
+            s.send(LEFT)
+        s.send("\t"); time.sleep(0.1); s.settle()
+        got = open(os.path.join(d, "out")).read().strip()
+        os.remove(os.path.join(d, "out"))
+        assert got == want, (typed, got, want)
     s.close()
 
 

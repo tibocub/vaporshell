@@ -32,6 +32,7 @@
 #include "exec.h"
 #include "expand.h"
 #include "complete.h"
+#include "compfish.h"
 #include "history.h"
 #include "ledit.h"
 #include "parse.h"
@@ -246,6 +247,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
           vash_commands_refresh();
           vash_complete(s, (int)(size - 1), ins, sizeof(ins), &del, &skip, &quote, cand, NULL);
+
+          for (int pt = -1; pt <= (int)size; pt += (int)size / 3 + 1)        /* COMP_WORDS: any cursor */
+            {
+              free(vash_set_comp_vars(s, pt));
+            }
         }
 
         break;

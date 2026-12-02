@@ -334,7 +334,7 @@ int vash_comp_fish(const char *cmd, const char *line, int point, const char *wor
         {
           if (!vars_set)
             {
-              vash_set_comp_vars(line, point);
+              free(vash_set_comp_vars(line, point));
               vars_set = true;
             }
 

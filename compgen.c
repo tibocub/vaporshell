@@ -1117,63 +1117,228 @@ static int split_opts(const char *o, char **v, int max)
   return n;
 }
 
-/* bash's COMP_WORDS / COMP_CWORD / COMP_LINE / COMP_POINT for a complete -F function. */
+/* The end of the quote, ${...}, $(...) or backslash pair that starts at l[i], or i + 1
+ * for any other character: what must not be taken apart when splitting a command line.
+ */
 
-void vash_set_comp_vars(const char *line, int point)
+static size_t skip_unit(const char *l, size_t n, size_t i)
+{
+  size_t j = i + 1;
+  char open = 0;
+  char close = 0;
+  int d = 1;
+  bool ansi = false;
+
+  if (l[i] == '\\')
+    {
+      return i + 2 < n ? i + 2 : n;
+    }
+
+  if (l[i] == '$' && i + 1 < n && (l[i + 1] == '(' || l[i + 1] == '{'))
+    {
+      open = l[i + 1];
+      close = open == '(' ? ')' : '}';
+      for (j = i + 2; j < n; )
+        {
+          if (l[j] == '\\' || l[j] == '\'' || l[j] == '"' || l[j] == '$')
+            {
+              j = skip_unit(l, n, j);
+            }
+          else if (l[j] == open)
+            {
+              d++;
+              j++;
+            }
+          else if (l[j] == close && --d == 0)
+            {
+              return j + 1;
+            }
+          else
+            {
+              j++;
+            }
+        }
+
+      return n;
+    }
+
+  if (l[i] == '$' && i + 1 < n && (l[i + 1] == '\'' || l[i + 1] == '"'))
+    {
+      ansi = l[i + 1] == '\'';              /* $'...' takes backslashes, $"..." is "..." */
+      i++;
+    }
+  else if (l[i] != '\'' && l[i] != '"')
+    {
+      return i + 1;
+    }
+
+  for (j = i + 1; j < n; )
+    {
+      if (l[j] == l[i])
+        {
+          return j + 1;
+        }
+
+      if (l[i] == '"' ? (l[j] == '\\' || l[j] == '$') : (l[j] == '\\' && ansi))
+        {
+          j = skip_unit(l, n, j);
+        }
+      else
+        {
+          j++;
+        }
+    }
+
+  return n;
+}
+
+/* bash's COMP_WORDS / COMP_CWORD / COMP_LINE / COMP_POINT for a complete -F function
+ * or a fish-style condition: the simple command the cursor is in, split like bash
+ * does (quotes kept in the words, COMP_WORDBREAKS characters in runs as words of their
+ * own, an empty word where the cursor sits between words), the text after the cursor
+ * included. `line` is the whole line, `point` the cursor. Returns the previous word
+ * (malloc'd, NULL if none), what the function gets as $3.
+ * shortcut: backquotes, and ; | & ( ) as the very word of a case pattern, are not told apart.
+ */
+
+char *vash_set_comp_vars(const char *line, int point)
 {
   struct arr_s *words = arr_new();
-  int i = 0;
-  int cword = 0;
-  char num[16];
+  size_t n = strlen(line);
+  size_t p = point < 0 ? 0 : (size_t)point > n ? n : (size_t)point;
+  const char *wb = var_get("COMP_WORDBREAKS");
+  size_t cs = 0;
+  size_t ce = n;
+  size_t i;
+  size_t (*be)[2] = malloc((n + 2) * sizeof(*be));      /* start, end of each word */
+  size_t nw = 0;
+  size_t cword = 0;
+  char *prev = NULL;
+  char num[24];
+  bool found = false;
 
-  while (i < point)
+  wb = wb != NULL ? wb : " \t\n\"'@><=;|&(:";
+  if (be == NULL)
     {
-      int start;
+      return NULL;
+    }
 
-      while (i < point && (line[i] == ' ' || line[i] == '\t'))
+  for (i = 0; i < n; )              /* where the command starts and ends */
+    {
+      if (line[i] == '\\' || line[i] == '\'' || line[i] == '"' || line[i] == '$')
+        {
+          i = skip_unit(line, n, i);
+          continue;
+        }
+
+      if (strchr(";&|(\n", line[i]) != NULL)
+        {
+          if (i >= p)
+            {
+              ce = i;
+              break;
+            }
+
+          cs = i + 1;
+        }
+
+      i++;
+    }
+
+  while (cs < ce && (line[cs] == ' ' || line[cs] == '\t'))
+    {
+      cs++;
+    }
+
+  p = p < cs ? cs : p;
+  for (i = cs; i < ce; )
+    {
+      char c = line[i];
+
+      if (c == ' ' || c == '\t')
         {
           i++;
+          continue;
         }
 
-      if (i >= point)
+      be[nw][0] = i;
+      if (c != '\\' && c != '\'' && c != '"' && c != '$' && strchr(wb, c) != NULL)
         {
-          break;
+          while (i < ce && line[i] != '\'' && line[i] != '"' && line[i] != ' ' &&
+                 line[i] != '\t' && line[i] != '\\' && line[i] != '$' && strchr(wb, line[i]) != NULL)
+            {
+              i++;                        /* a run of word-break characters is a word */
+            }
         }
-
-      start = i;
-      while (i < point && line[i] != ' ' && line[i] != '\t')
+      else
         {
-          i++;
+          while (i < ce && line[i] != ' ' && line[i] != '\t' &&
+                 !((line[i] != '\'' && line[i] != '"' && line[i] != '\\' && line[i] != '$') &&
+                   strchr(wb, line[i]) != NULL))
+            {
+              i = line[i] == '\\' || line[i] == '\'' || line[i] == '"' || line[i] == '$' ?
+                  skip_unit(line, ce, i) : i + 1;
+            }
         }
 
-      {
-        char *w = vash_xmalloc((size_t)(i - start) + 1);
-
-        memcpy(w, line + start, (size_t)(i - start));
-        w[i - start] = '\0';
-        arr_append(words, w);
-        free(w);
-      }
+      be[nw++][1] = i;
     }
 
-  cword = (int)(arr_max_index(words) + 1);
-  if (point > 0 && cword > 0 && line[point - 1] != ' ' && line[point - 1] != '\t')
+  for (i = 0; i < nw; i++)             /* the last word the cursor touches */
     {
-      cword--;                              /* still typing the last word */
-    }
-  else
-    {
-      arr_append(words, "");                /* a fresh, empty word */
+      if (be[i][0] <= p && p <= be[i][1])
+        {
+          cword = i;
+          found = true;
+        }
     }
 
+  if (!found)                          /* between words: an empty one is the word being typed */
+    {
+      for (cword = 0; cword < nw && be[cword][1] < p; cword++)
+        {
+        }
+
+      memmove(be[cword + 1], be[cword], (nw - cword) * sizeof(*be));
+      be[cword][0] = be[cword][1] = p;
+      nw++;
+    }
+
+  for (i = 0; i < nw; i++)
+    {
+      char *w = vash_xmalloc(be[i][1] - be[i][0] + 1);
+
+      memcpy(w, line + be[i][0], be[i][1] - be[i][0]);
+      w[be[i][1] - be[i][0]] = '\0';
+      arr_append(words, w);
+      if (i + 1 == cword)
+        {
+          prev = w;
+        }
+      else
+        {
+          free(w);
+        }
+    }
+
+  free(be);
   var_array_replace("COMP_WORDS", words);
   var_set("COMP_TYPE", "9");                /* TAB: normal completion */
   var_set("COMP_KEY", "9");
-  snprintf(num, sizeof(num), "%d", cword);
+  snprintf(num, sizeof(num), "%zu", cword);
   var_set("COMP_CWORD", num);
-  var_set("COMP_LINE", line);
-  snprintf(num, sizeof(num), "%d", point);
+  {
+    char *cl = vash_xmalloc(ce - cs + 1);
+
+    memcpy(cl, line + cs, ce - cs);
+    cl[ce - cs] = '\0';
+    var_set("COMP_LINE", cl);
+    free(cl);
+  }
+
+  snprintf(num, sizeof(num), "%zu", p - cs);
   var_set("COMP_POINT", num);
+  return prev;
 }
 
 /* Candidates for 'word' (the last word of line[0..point)) from the spec
@@ -1317,15 +1482,17 @@ static int run_spec(const struct complete_spec_s *spec, const char *cmd, const c
       const struct arr_s *r;
       long k;
 
-      vash_set_comp_vars(line, point);
+      char *prev = vash_set_comp_vars(line, point);
+
       var_unset("COMPREPLY");
       g_comp_nospace = false;
       g_comp_running = true;
       fa[0] = (char *)func;
       fa[1] = (char *)cmd;
       fa[2] = (char *)word;
-      fa[3] = (char *)"";
+      fa[3] = prev != NULL ? prev : (char *)"";
       status = run_argv(4, fa, false);
+      free(prev);
       g_comp_running = false;
       r = var_array("COMPREPLY", false);
       for (k = 0; r != NULL && k <= arr_max_index(r); k++)
