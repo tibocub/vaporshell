@@ -460,6 +460,12 @@ static unsigned char *highlight(const char *s, size_t len, struct pmemo_s *memo)
   bool pat = false;               /* in case patterns, up to the ")" */
   bool case_wait = false;         /* after "case": the next "in" starts them */
   bool func_next = false;         /* after "function": the next word is the name */
+  bool ansi = false;              /* in $'...': a backslash escapes there */
+  bool redir = false;             /* the next word is a redirection's target, not a command */
+  bool bq = false;                /* inside backquotes */
+  char hd[4][48];                 /* here-document delimiters waiting for their body */
+  bool hd_dash[4];
+  int nhd = 0;
 
   memset(st, HL_NONE, len + 1);
   vash_commands_refresh();
@@ -473,13 +479,14 @@ static unsigned char *highlight(const char *s, size_t len, struct pmemo_s *memo)
       if (quote != 0)
         {
           st[i] = HL_QUOTE;
-          if (ch == '\\' && quote == '"' && i + 1 < len)
+          if (ch == '\\' && (quote == '"' || ansi) && i + 1 < len)
             {
               st[++i] = HL_QUOTE;
             }
           else if (ch == quote)
             {
               quote = 0;
+              ansi = false;
             }
 
           i++;
@@ -488,8 +495,37 @@ static unsigned char *highlight(const char *s, size_t len, struct pmemo_s *memo)
 
       if (ch == '\'' || ch == '"')
         {
+          size_t k = i;
+          size_t m;
+
+          while (k > 0 && strchr(" \t\n|;&()<>`", s[k - 1]) == NULL)
+            {
+              k--;
+            }
+
+          m = k;
+          while (m < i && (isalnum((unsigned char)s[m]) || s[m] == '_'))
+            {
+              m++;
+            }
+
+          if (at_cmd && !redir && !(m > k && m < i && s[m] == '='))
+            {
+              at_cmd = false;           /* a quoted word is the command: "ls" -l (NAME="x" cmd is not) */
+            }
+
+          redir = false;
           quote = ch;
+          ansi = ch == '\'' && i > 0 && s[i - 1] == '$';
           st[i++] = HL_QUOTE;
+          continue;
+        }
+
+      if (ch == '`')
+        {
+          bq = !bq;
+          at_cmd = bq;
+          i++;
           continue;
         }
 
@@ -533,10 +569,94 @@ static unsigned char *highlight(const char *s, size_t len, struct pmemo_s *memo)
           continue;
         }
 
+      if (ch == '\n' && nhd > 0)
+        {
+          int h;
+
+          i++;
+          for (h = 0; h < nhd && i < len; h++)        /* the bodies are text, up to their delimiter lines */
+            {
+              while (i < len)
+                {
+                  size_t e = i;
+                  size_t b = i;
+
+                  while (e < len && s[e] != '\n')
+                    {
+                      e++;
+                    }
+
+                  while (hd_dash[h] && b < e && s[b] == '\t')
+                    {
+                      b++;
+                    }
+
+                  i = e < len ? e + 1 : e;
+                  if (e - b == strlen(hd[h]) && memcmp(s + b, hd[h], e - b) == 0)
+                    {
+                      break;
+                    }
+                }
+            }
+
+          nhd = 0;
+          at_cmd = true;
+          continue;
+        }
+
+      if (ch == '&' && i + 1 < len && s[i + 1] == '>')       /* &>file */
+        {
+          i++;
+          continue;
+        }
+
       if (strchr("|;&(\n", ch) != NULL)
         {
           at_cmd = true;
           i++;
+          continue;
+        }
+
+      if ((ch == '<' || ch == '>') && !(i + 1 < len && s[i + 1] == '('))
+        {
+          /* A redirection: the word after it is a file (or a here-document's delimiter) */
+
+          size_t k = i + 1;
+          bool here = ch == '<' && k < len && s[k] == '<' && !(k + 1 < len && s[k + 1] == '<');
+
+          while (k < len && k < i + 3 && strchr("<>&|-", s[k]) != NULL)
+            {
+              k++;
+            }
+
+          if (here && nhd < 4)
+            {
+              size_t d = 0;
+
+              hd_dash[nhd] = k < len && s[k - 1] == '-';
+              while (k < len && (s[k] == ' ' || s[k] == '\t'))
+                {
+                  k++;
+                }
+
+              for (j = k; j < len && strchr(" \t\n|;&()<>", s[j]) == NULL && d + 1 < sizeof(hd[0]); j++)
+                {
+                  if (s[j] != '\'' && s[j] != '"' && s[j] != '\\')
+                    {
+                      hd[nhd][d++] = s[j];
+                    }
+                }
+
+              hd[nhd++][d] = '\0';
+              k = i + 1;
+              while (k < len && k < i + 3 && strchr("<>&|-", s[k]) != NULL)
+                {
+                  k++;
+                }
+            }
+
+          redir = true;
+          i = k;
           continue;
         }
 
@@ -546,12 +666,40 @@ static unsigned char *highlight(const char *s, size_t len, struct pmemo_s *memo)
           continue;
         }
 
-      for (j = i; j < len && strchr(" \t\n|;&()<>'\"", s[j]) == NULL; j++)
+      for (j = i; j < len && strchr(" \t\n|;&()<>'\"`", s[j]) == NULL; j++)
         {
+          if (s[j] == '\\' && j + 1 < len)          /* an escaped character is part of the word */
+            {
+              plain = false;
+              j++;
+              continue;
+            }
+
           plain = plain && strchr("$`\\=*?[{", s[j]) == NULL && (s[j] != '~' || j == i);
         }
 
+      if (j - i == 1 && s[i] == '{' && (j == len || strchr(" \t\n;|&()<>", s[j]) != NULL))
+        {
+          plain = true;                 /* "{" on its own is the group keyword, not a brace expansion */
+        }
+
       plain = plain && !(j < len && (s[j] == '\'' || s[j] == '"'));      /* ec"ho": still being written */
+      if (!pat && j < len && (s[j] == '<' || s[j] == '>') && !(j + 1 < len && s[j + 1] == '('))
+        {
+          size_t d = i;
+
+          while (d < j && isdigit((unsigned char)s[d]))
+            {
+              d++;
+            }
+
+          if (d == j)
+            {
+              i = j;                    /* the 2 of 2>file */
+              continue;
+            }
+        }
+
       if (pat)
         {
           if (j - i == 4 && memcmp(s + i, "esac", 4) == 0)
@@ -565,7 +713,7 @@ static unsigned char *highlight(const char *s, size_t len, struct pmemo_s *memo)
           continue;
         }
 
-      if (at_cmd)
+      if (at_cmd && !redir)
         {
           size_t k = i;
 
@@ -654,6 +802,7 @@ static unsigned char *highlight(const char *s, size_t len, struct pmemo_s *memo)
         {
           memset(st + i, HL_FUNC, j - i);
           func_next = false;
+          at_cmd = true;                /* function name { ... }: the group's first command */
         }
       else if (plain && s[i] != '-' && j - i < sizeof(word) && budget-- > 0)
         {
@@ -665,6 +814,7 @@ static unsigned char *highlight(const char *s, size_t len, struct pmemo_s *memo)
             }
         }
 
+      redir = false;
       i = j;
     }
 

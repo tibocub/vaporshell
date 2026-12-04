@@ -761,6 +761,37 @@ def _():
     s.close()
 
 
+@test("highlighting: quoted commands, escapes, redirections, groups, backquotes, here-documents")
+def _():
+    def last(typed, pre=()):
+        s = shell(env={"VASH_AUTOSUGGEST": "0"})
+        for p in pre:
+            s.type(p); s.send(ENTER)
+        time.sleep(0.3); s.settle()                            # a here-document's output, then the prompt
+        s.raw = b""
+        s.type(typed)
+        raw = s.raw.decode().split("\x1b[J")[-1]
+        s.close()
+        return raw
+    Z = "zzznotacmd"
+    for typed, want, never in (
+            ("'ls' -l", "", "\x1b[31m-l"),                           # a quoted word is the command
+            ("echo a\\;" + Z, "", "\x1b[31m" + Z),                   # an escaped ; does not end the command
+            ("echo \\\"hi " + Z, "", "\x1b[33mhi"),                  # nor does an escaped quote open one
+            (">/dev/null " + Z, "\x1b[31m" + Z, ""),                # a redirection first: the command comes after it
+            ("2>/dev/null ls", "\x1b[32mls", "\x1b[31m2"),
+            ("echo $'a\\'b c' " + Z, "", "\x1b[33m " + Z),           # \' inside $'...'
+            ("{ " + Z + "; }", "\x1b[31m" + Z, ""),
+            ("echo `" + Z + "`", "\x1b[31m" + Z, ""),
+            ("echo `echo a` " + Z, "", "\x1b[31m" + Z)):
+        raw = last(typed)
+        assert want in raw and (never == "" or never not in raw), (typed, want, never, raw[-200:])
+    raw = last(Z + " arg", pre=("cat <<EOF",))                     # the body of a here-document is text
+    assert "\x1b[31m" not in raw, raw[-200:]
+    raw = last(Z, pre=("cat <<EOF", "text", "EOF"))                # and the line after it is a command again
+    assert "\x1b[31m" + Z in raw, raw[-200:]
+
+
 @test("terminal title: command line while it runs, user@host:dir at the prompt; slow commands report their time")
 def _():
     s = shell(env={"TERM": "xterm-256color", "VASH_SLOW_CMD": "1"})
