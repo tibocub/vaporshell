@@ -59,6 +59,12 @@ python3 -I "$HERE/pty/run.py" "$VS"; st=$?
 [ "$st" -eq 0 ] || rc=1
 tally_guard "$VASH_TALLY" "line editor (pty)" "$st" "$before"
 
+step "Linux: unit tests (the Ctrl-R matcher)"
+before=$(tally_failed "$VASH_TALLY")
+make -s -C "$HERE/.." -f posix.mk check-unit; st=$?
+[ "$st" -eq 0 ] || rc=1
+tally_guard "$VASH_TALLY" "unit tests" "$st" "$before"
+
 step "Linux: smoosh POSIX corpus"
 before=$(tally_failed "$VASH_TALLY")
 sh "$HERE/smoosh-check.sh" "$VS"; st=$?

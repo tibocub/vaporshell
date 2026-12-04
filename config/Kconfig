@@ -105,6 +105,15 @@ config VASH_HISTORY
 	help
 	  Up/Down, `history`, `fc`, ! expansion and the history file. About 8 KB.
 
+config VASH_FUZZY_SEARCH
+	bool "fzf-style fuzzy history search on Ctrl-R"
+	default y
+	depends on VASH_HISTORY
+	help
+	  A list of matching history lines, best first, narrowed as you type.
+	  Without it Ctrl-R is bash's incremental search (also there with it,
+	  as VASH_HISTSEARCH=incremental).
+
 menuconfig VASH_COMPLETION
 	bool "Tab completion"
 	default y

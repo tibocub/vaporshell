@@ -37,6 +37,7 @@ NEEDS = {
     "COMPLETION_PROG": ["an optional spec file", "bash_completion:", "complete -W", "specs load lazily",
                         "generated .vash specs", "kill -<Tab>", "Tab completes jobs", "COMP_WORDS"],
     "COMPLETION_FISH": ["fish-style complete"],
+    "FUZZY_SEARCH": ["Ctrl-R is a fuzzy search", "fuzzy Ctrl-R"],
 }
 
 TMP = tempfile.mkdtemp(prefix="vs-pty-")
@@ -154,9 +155,9 @@ def _():
     s.close()
 
 
-@test("history: Ctrl-R")
+@test("history: Ctrl-R, bash's incremental search (VASH_HISTSEARCH=incremental)")
 def _():
-    s = shell()
+    s = shell(env={"VASH_HISTSEARCH": "incremental"})
     s.type("echo alpha"); s.send(ENTER)
     s.type("echo beta"); s.send(ENTER)
     s.send(CTRL("R")); s.type("alp")
@@ -166,12 +167,59 @@ def _():
     s.close()
 
 
-@test("Ctrl-R cancel with Ctrl-G restores the line")
+@test("incremental Ctrl-R cancel with Ctrl-G restores the line")
 def _():
-    s = shell()
+    s = shell(env={"VASH_HISTSEARCH": "incremental"})
     s.type("echo alpha"); s.send(ENTER)
     s.type("xy"); s.send(CTRL("R")); s.type("alp"); s.send(CTRL("G"))
     expect(s, ["$ echo alpha", "alpha", "$ xy"])
+    s.close()
+
+
+@test("Ctrl-R is a fuzzy search: ranked list, Up/Down, Enter takes the line, Esc gives the old one back")
+def _():
+    s = shell(env={"VASH_AUTOSUGGEST": "0"})
+    for c in (": git commit -m fix", ": git checkout main", ": ls -la /tmp", ": make test", ": git status", ": make test"):
+        s.type(c); s.send(ENTER)
+    s.send(CTRL("L"))
+    s.send(CTRL("R")); s.type("chk")                              # letters in order, anywhere
+    scr = s.screen()
+    assert scr[0] == "history> chk" and scr[1] == "> : git checkout main" and scr[2].strip() == "1/5", scr
+    s.send(CTRL("U")); s.type("mk te")                           # two words; the two "make test" are one entry
+    scr = s.screen()
+    assert scr[1] == "> : make test" and scr[2].strip() == "1/5", scr
+    s.send(CTRL("U")); s.type("git")                             # the shortest first, then the newest
+    scr = s.screen()
+    assert [l.strip() for l in scr[1:5]] == ["> : git status", ": git checkout main", ": git commit -m fix", "3/5"], scr
+    s.send(DOWN); assert s.screen()[2] == "> : git checkout main", s.screen()
+    s.send(UP); s.send(UP); assert s.screen()[3] == "> : git commit -m fix", s.screen()    # wraps
+    s.send(ENTER)                                                # on the line, not run
+    assert s.screen() == ["$ : git commit -m fix"], s.screen()
+    s.send(CTRL("U")); s.type("xy"); s.send(CTRL("R"))           # starts from the line
+    assert s.screen()[0] == "history> xy" and "no match" in s.screen()[1], s.screen()
+    s.send(ENTER)                                                # nothing to take
+    assert s.screen()[0] == "history> xy", s.screen()
+    s.send("\x7f\x7f"); s.type("ls"); assert s.screen()[1] == "> : ls -la /tmp", s.screen()
+    s.send("\x1b")                                               # Esc: the line as it was
+    assert s.screen()[0] == "$ xy", s.screen()
+    s.send(CTRL("R")); s.type("!git !make 'ls"); s.send(CTRL("C"))
+    assert s.screen()[0] == "$ xy", s.screen()
+    s.close()
+
+
+@test("fuzzy Ctrl-R: a one-off check of exact, prefix, suffix and capital-letter words")
+def _():
+    s = shell(env={"VASH_AUTOSUGGEST": "0"})
+    for c in (": Make All", ": make all", ": ls /tmp", ": ls /tmp/x"):
+        s.type(c); s.send(ENTER)
+    s.send(CTRL("L"))
+    for q, want in (("Mak", [": Make All"]), ("mak", [": make all", ": Make All"]), ("tmp$", [": ls /tmp"]),
+                    ("^: ls", [": ls /tmp/x", ": ls /tmp"]), ("'tmp/ !make", [": ls /tmp/x"])):
+        s.send(CTRL("R")); s.type(q)
+        got = [l.strip().lstrip("> ") for l in s.screen()[1:1 + len(want)]]
+        assert got == want, (q, got, s.screen())
+        s.send("\x1b")
+        s.send(CTRL("L"))
     s.close()
 
 

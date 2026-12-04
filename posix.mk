@@ -94,6 +94,10 @@ ifeq ($(call cfg,COMPLETION_FISH,y),)
 CFLAGS    += -DVASH_NO_FISH
 NO_SRCS   += compfish.c
 endif
+ifeq ($(call cfg,FUZZY_SEARCH,y),)
+CFLAGS    += -DVASH_NO_FUZZY
+NO_SRCS   += histsearch.c
+endif
 ifeq ($(call cfg,HIGHLIGHT,y),)
 CFLAGS    += -DVASH_NO_HIGHLIGHT
 endif
@@ -112,7 +116,7 @@ SRCS      := $(filter-out platform_nuttx.c dispatch.c $(NO_SRCS),$(wildcard *.c)
 OBJS      := $(SRCS:%.c=$(BUILDDIR)/%.o)
 BIN       := $(BUILDDIR)/vaporshell
 
-.PHONY: menuconfig guiconfig defconfig full_defconfig tiny_defconfig tinyest_defconfig olddefconfig savedefconfig size-report distclean fuzz all help small bench check check-pty check-smoosh check-asan check-vaporos check-all build-vaporos coverage asan strict install uninstall clean
+.PHONY: menuconfig guiconfig defconfig full_defconfig tiny_defconfig tinyest_defconfig olddefconfig savedefconfig size-report distclean fuzz all help small bench check check-pty check-unit check-smoosh check-asan check-vaporos check-all build-vaporos coverage asan strict install uninstall clean
 .DEFAULT_GOAL := all
 
 all: $(BIN)
@@ -140,6 +144,12 @@ small:
 
 bench: $(BUILDDIR)/complete_bench
 	@$(BUILDDIR)/complete_bench "$(or $(LINE),g)"
+
+# Unit tests of pieces that stand alone (the Ctrl-R matcher), under ASan and UBSan.
+check-unit:
+	$(CC) -std=c99 -Wall -Wextra -DVAPORSHELL_POSIX -Iposix -I. -fsanitize=address,undefined \
+	  -o $(BUILDDIR)/histsearch_test tests/unit/histsearch_test.c histsearch.c
+	$(BUILDDIR)/histsearch_test
 
 check-pty: $(BIN)
 	python3 -I tests/pty/run.py $(BIN) $(ONLY)

@@ -28,6 +28,7 @@
 
 #include "vaporshell.h"
 #include "complete.h"
+#include "histsearch.h"
 #include "exec.h"
 #include "history.h"
 #include "ledit.h"
@@ -1638,6 +1639,405 @@ static bool search(struct ed_s *e)
   return false;
 }
 
+static void sb_add_safe(struct sbuf_s *o, const char *s, size_t n);
+
+/* ---- Fuzzy history search (Ctrl-R) ------------------------------------------------ */
+
+/* Like fzf's Ctrl-R, and fish's: what is typed is a query (it starts as the line), the
+ * history lines that match it are listed under it, the best first with the matching letters
+ * lit, and Up/Down (Ctrl-P/N, Ctrl-R/S, Tab) choose. Enter puts the chosen line in the
+ * editor without running it; Esc / Ctrl-C / Ctrl-G give the old line back. Each command
+ * is listed once, its newest copy. VASH_HISTSEARCH=incremental brings bash's back.
+ */
+
+#if !defined(VASH_NO_FUZZY) && !defined(VASH_NO_HISTORY)
+#define HAVE_FUZZY 1
+
+struct hit_s
+{
+  int score;
+  int idx;
+};
+
+static int cmp_hit(const void *a, const void *b)
+{
+  const struct hit_s *x = a;
+  const struct hit_s *y = b;
+
+  return x->score != y->score ? y->score - x->score : y->idx - x->idx;
+}
+
+/* hist_get(i) is a duplicate of a newer entry: marks those in dup[] */
+
+static bool mark_dups(unsigned char *dup, int n)
+{
+  int cap = 16;
+  int *tab;
+  int i;
+
+  while (cap < 2 * n)
+    {
+      cap *= 2;
+    }
+
+  tab = malloc((size_t)cap * sizeof(int));
+  if (tab == NULL)
+    {
+      return false;
+    }
+
+  memset(tab, 0xff, (size_t)cap * sizeof(int));
+  for (i = n - 1; i >= 0; i--)
+    {
+      const char *l = vash_hist_get(i);
+      unsigned long h = 5381;
+      int slot;
+
+      for (; *l != '\0'; l++)
+        {
+          h = h * 33 + (unsigned char)*l;
+        }
+
+      for (slot = (int)(h & (unsigned long)(cap - 1)); tab[slot] >= 0;
+           slot = (slot + 1) & (cap - 1))
+        {
+          if (strcmp(vash_hist_get(tab[slot]), vash_hist_get(i)) == 0)
+            {
+              dup[i] = 1;
+              break;
+            }
+        }
+
+      if (!dup[i])
+        {
+          tab[slot] = i;
+        }
+    }
+
+  free(tab);
+  return true;
+}
+
+static int hits_find(struct hit_s *hits, const unsigned char *dup, int n, const char *query)
+{
+  int nh = 0;
+  int i;
+
+  for (i = n - 1; i >= 0; i--)
+    {
+      int sc;
+
+      if (dup[i])
+        {
+          continue;
+        }
+
+      sc = vash_hs_match(query, vash_hist_get(i), NULL, 0);
+      if (sc > 0)
+        {
+          hits[nh].score = sc;
+          hits[nh++].idx = i;
+        }
+    }
+
+  if (query[0] != '\0')
+    {
+      qsort(hits, (size_t)nh, sizeof(hits[0]), cmp_hit);
+    }
+
+  return nh;
+}
+
+/* The rows under the query: `vis` of them from `top`, the chosen one in reverse video, the
+ * matching letters bold (green, or underlined in the chosen row), and a count at the end.
+ */
+
+static char *hits_text(const struct ed_s *e, const struct hit_s *hits, int nh, int total,
+                       int sel, int top, int vis, const char *query)
+{
+  struct sbuf_s o;
+  int r;
+  char t[48];
+
+  sb_init(&o);
+  for (r = top; r < top + vis && r < nh; r++)
+    {
+      const char *l = vash_hist_get(hits[r].idx);
+      size_t ll = strlen(l);
+      unsigned char mark[512];
+      bool chosen = r == sel;
+      int budget = e->cols - 4;
+      int col = 0;
+      int cur = 0;
+      size_t i = 0;
+
+      vash_hs_match(query, l, mark, sizeof(mark));
+      sb_adds(&o, chosen ? "\033[7m> " : "  ");
+      while (i < ll)
+        {
+          size_t n = next_char(l, ll, i) - i;
+          size_t b;
+          int w = l[i] == '\n' ? 1 : char_cols(l + i, n);
+          int m = 0;
+
+          for (b = i; b < i + n && b < sizeof(mark); b++)
+            {
+              m |= mark[b];
+            }
+
+          if (col + w > budget - (i + n < ll ? 1 : 0))
+            {
+              if (i < ll)
+                {
+                  sb_adds(&o, "\xe2\x80\xa6");        /* cut: an ellipsis */
+                }
+
+              break;
+            }
+
+          if (m != cur)
+            {
+              sb_adds(&o, "\033[0m");
+              sb_adds(&o, chosen ? "\033[7m" : "");
+              sb_adds(&o, m ? (chosen ? "\033[1;4m" : "\033[1;32m") : "");
+              cur = m;
+            }
+
+          if (l[i] == '\n')
+            {
+              sb_adds(&o, "\xe2\x8f\x8e");             /* a line break in the command */
+            }
+          else
+            {
+              sb_add_safe(&o, l + i, n);
+            }
+
+          col += w;
+          i += n;
+        }
+
+      sb_adds(&o, "\033[0m\n");
+    }
+
+  if (nh == 0)
+    {
+      sb_adds(&o, "\033[90m  no match\033[0m\n");
+    }
+
+  snprintf(t, sizeof(t), "\033[90m  %d/%d\033[0m", nh, total);
+  sb_adds(&o, t);
+  return o.s != NULL ? sb_take(&o) : vash_xstrdup("");
+}
+
+/* Is the key (a whole sequence) the one the default keymap binds to this command? */
+
+static bool key_is(const char *seq, int len, int cmd)
+{
+  int k;
+
+  for (k = 0; g_keys[k].seq != NULL; k++)
+    {
+      if (g_keys[k].cmd == cmd && strlen(g_keys[k].seq) == (size_t)len &&
+          memcmp(g_keys[k].seq, seq, (size_t)len) == 0)
+        {
+          return true;
+        }
+    }
+
+  return false;
+}
+
+static void fuzzy_search(struct ed_s *e)
+{
+  int n = vash_hist_count();
+  unsigned char *dup = calloc((size_t)(n > 0 ? n : 1), 1);
+  struct hit_s *hits = malloc((size_t)(n > 0 ? n : 1) * sizeof(*hits));
+  char *orig = vash_xstrdup(text(e));
+  size_t orig_pos = e->pos;
+  struct sbuf_s q;
+  int total = 0;
+  int nh = 0;
+  int sel = 0;
+  int top = 0;
+  bool redo = true;
+  bool done = false;
+  int i;
+
+  if (dup == NULL || hits == NULL || !mark_dups(dup, n))
+    {
+      free(dup);
+      free(hits);
+      free(orig);
+      return;
+    }
+
+  for (i = 0; i < n; i++)
+    {
+      total += !dup[i];
+    }
+
+  sb_init(&q);
+  sb_adds(&q, orig);
+  while (!done)
+    {
+      char seq[SEQ_MAX];
+      int len;
+      int rows = vash_plat_rows();
+      int vis = (rows > 0 ? rows : 24) / 2;
+      char *list;
+
+      vis = vis < 3 ? 3 : vis;
+      if (redo)
+        {
+          nh = hits_find(hits, dup, n, q.s != NULL ? q.s : "");
+          sel = top = 0;
+          redo = false;
+        }
+
+      list = hits_text(e, hits, nh, total, sel, top, vis, q.s != NULL ? q.s : "");
+      draw(e, "history> ", q.s != NULL ? q.s : "", q.len, q.len, NULL, false, list);
+      free(list);
+      if (read_key(seq, &len) <= 0)
+        {
+          break;
+        }
+
+      if (key_is(seq, len, C_UP) || key_is(seq, len, C_PREV) || key_is(seq, len, C_COMPLETE_BACK) ||
+          (len == 1 && seq[0] == 0x13))
+        {
+          sel = sel > 0 ? sel - 1 : nh - 1;                       /* wraps */
+        }
+      else if (key_is(seq, len, C_DOWN) || key_is(seq, len, C_NEXT) || key_is(seq, len, C_COMPLETE) ||
+               key_is(seq, len, C_RSEARCH))
+        {
+          sel = sel + 1 < nh ? sel + 1 : 0;
+        }
+      else if (key_is(seq, len, C_PSEARCH_BACK))
+        {
+          sel = sel - vis > 0 ? sel - vis : 0;
+        }
+      else if (key_is(seq, len, C_PSEARCH_FWD))
+        {
+          sel = sel + vis < nh ? sel + vis : (nh > 0 ? nh - 1 : 0);
+        }
+      else if (key_is(seq, len, C_HIST_FIRST))
+        {
+          sel = 0;
+        }
+      else if (key_is(seq, len, C_HIST_LAST))
+        {
+          sel = nh > 0 ? nh - 1 : 0;
+        }
+      else if (key_is(seq, len, C_ACCEPT))
+        {
+          if (nh > 0)
+            {
+              snap(e);
+              set_text(e, vash_hist_get(hits[sel].idx));
+              e->hi = hits[sel].idx;
+              done = true;
+              orig_pos = e->pos;
+              sb_free(&q);
+              free(orig);
+              orig = NULL;
+            }
+        }
+      else if (key_is(seq, len, C_CANCEL) || key_is(seq, len, C_INTERRUPT) ||
+               (len == 1 && seq[0] == 0x07) ||
+               (key_is(seq, len, C_DELETE_OR_EOF) && q.len == 0))
+        {
+          set_text(e, orig);
+          e->pos = orig_pos;
+          done = true;
+        }
+      else if (key_is(seq, len, C_BACKSPACE))
+        {
+          if (q.len > 0)
+            {
+              q.len = prev_char(q.s, q.len);
+              q.s[q.len] = '\0';
+              redo = true;
+            }
+        }
+      else if (key_is(seq, len, C_KILL_BOL))
+        {
+          q.len = 0;
+          if (q.s != NULL)
+            {
+              q.s[0] = '\0';
+            }
+
+          redo = true;
+        }
+      else if (key_is(seq, len, C_KILL_WORD_BACK_WS))
+        {
+          while (q.len > 0 && q.s[q.len - 1] == ' ')
+            {
+              q.len--;
+            }
+
+          while (q.len > 0 && q.s[q.len - 1] != ' ')
+            {
+              q.len--;
+            }
+
+          if (q.s != NULL)
+            {
+              q.s[q.len] = '\0';
+            }
+
+          redo = true;
+        }
+      else if (len >= 1 && (unsigned char)seq[0] >= 0x20 && seq[0] != 0x7f)
+        {
+          sb_addn(&q, seq, (size_t)len);
+          redo = true;
+        }
+
+      if (sel < top)
+        {
+          top = sel;
+        }
+      else if (sel >= top + vis)
+        {
+          top = sel - vis + 1;
+        }
+    }
+
+  if (!done)                                                      /* the input ended */
+    {
+      set_text(e, orig);
+      e->pos = orig_pos;
+    }
+
+  if (orig != NULL)
+    {
+      sb_free(&q);
+      free(orig);
+    }
+
+  free(dup);
+  free(hits);
+}
+#endif
+
+/* Ctrl-R: the fuzzy search, or bash's incremental one. True if the line was accepted to run. */
+
+static bool hist_search(struct ed_s *e)
+{
+#ifdef HAVE_FUZZY
+  const char *mode = var_get("VASH_HISTSEARCH");
+
+  if (mode == NULL || strcmp(mode, "incremental") != 0)
+    {
+      fuzzy_search(e);
+      return false;
+    }
+#endif
+
+  return search(e);
+}
+
 /* ---- Completion --------------------------------------------------------------- */
 
 static int str_width(const char *s)
@@ -2510,7 +2910,7 @@ static bool run(struct ed_s *e, int cmd, const char *seq, int len)
         break;
 
       case C_RSEARCH:
-        if (search(e))
+        if (hist_search(e))
           {
             return true;
           }

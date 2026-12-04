@@ -34,6 +34,7 @@ No `.config` means the defaults of `config/Kconfig`, which are the full shell.
 | Tab completion | on | Tab inserts nothing |
 | Programmable completion | on | `complete`, `compgen`, `compopt` are accepted and do nothing (rc files keep working) |
 | fish-style specs | on | `complete -c ... -s -l -d` is not understood |
+| fzf-style Ctrl-R | on (off in `tiny`) | Ctrl-R is bash's incremental search |
 | Syntax highlighting, autosuggestions, terminal title | on | each is a few KB |
 
 A bash builtin that a build leaves out still exists as a stub when the build has bash

@@ -422,7 +422,7 @@ Not done (also tracked in docs/interactive.md):
 
 - [ ] `set -o vi` / `emacs` modes, kill ring (Alt-y), `HISTFILESIZE`/`HISTIGNORE`
 - [ ] `fc` with an editor, `!` word modifiers (`:s/a/b/`), quote-aware word designators
-- [ ] a graphical picker for Ctrl-R (it is readline-style incremental search)
+- [x] an fzf-style picker for Ctrl-R (`VASH_HISTSEARCH=incremental` for bash's)
 - [ ] abbreviations, `autocd`/`..`, right prompt, Alt-Enter newline
 - [ ] `$LINES`, Ctrl-C reaching a foreground child from inside the editor's raw mode
 - [ ] completion specs for more external tools (only `git` and `ssh` ship, as optional files), hostname completion built in

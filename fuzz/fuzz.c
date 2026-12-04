@@ -34,6 +34,7 @@
 #include "complete.h"
 #include "compfish.h"
 #include "history.h"
+#include "histsearch.h"
 #include "ledit.h"
 #include "parse.h"
 
@@ -236,6 +237,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
       case 8:
         vash_fuzz_highlight(s, size - 1);
+        {
+          char *nl = strchr(s, '\n');                      /* query \n line, or the text as both */
+          unsigned char mark[64];
+
+          if (nl != NULL)
+            {
+              *nl = '\0';
+            }
+
+          vash_hs_match(s, nl != NULL ? nl + 1 : s, mark, sizeof(mark));
+        }
+
         break;
 
       case 9:
