@@ -244,9 +244,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
           int del;
           size_t skip;
           int quote;
+          int after;
 
           vash_commands_refresh();
-          vash_complete(s, (int)(size - 1), ins, sizeof(ins), &del, &skip, &quote, cand, NULL);
+          for (int pt = (int)(size - 1); pt >= 0; pt -= (int)size / 3 + 1)     /* the cursor anywhere: text after it counts */
+            {
+              vash_complete(s, pt, ins, sizeof(ins), &del, &skip, &quote, &after, cand, NULL);
+            }
 
           for (int pt = -1; pt <= (int)size; pt += (int)size / 3 + 1)        /* COMP_WORDS: any cursor */
             {

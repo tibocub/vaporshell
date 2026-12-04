@@ -47,6 +47,8 @@ struct cands_s
   int cap;
   int n;
   bool oom;                     /* memory ran out: the list is not to be trusted */
+  const char *rest;             /* what follows the cursor in the word: names must end with it */
+  size_t restlen;
 };
 
 static void cands_free(struct cands_s *c)
@@ -103,6 +105,17 @@ static void cands_add(struct cands_s *c, const char *prefix, const char *name,
   if (c->oom || !matches(c->mode, name, prefix))
     {
       return;
+    }
+
+  if (c->restlen > 0)
+    {
+      size_t nl = strlen(name);
+
+      if (nl < c->restlen || (c->mode < 2 && nl < strlen(prefix) + c->restlen) ||
+          (c->mode == 0 ? strcmp : strcasecmp)(name + nl - c->restlen, c->rest) != 0)
+        {
+          return;
+        }
     }
 
   if (c->n == c->cap)
@@ -196,14 +209,7 @@ char *vash_comp_tail(const char *name, char suffix, size_t skip, int quote)
 
   if (suffix == ' ' && q != 0)
     {
-      if ((quote & VASH_Q_CLOSED) != 0)
-        {
-          suffix = '\0';                        /* the closing quote is already there */
-        }
-      else
-        {
-          *d++ = q == '$' ? '\'' : q;
-        }
+      *d++ = q == '$' ? '\'' : q;
     }
 
   if (suffix != '\0')
@@ -897,8 +903,7 @@ static int complete_glob(const char *line, int len, const char *raw, const char 
 /* The word under the cursor, found by reading line[0..len) from the start the
  * way the shell would: quotes and backslashes are removed from it, and $( starts
  * over until its ')'.
- * shortcut: backquotes, case patterns inside $(...) and here-document bodies are
- * not understood; use the lexer's word rules (wordscan.c) if that ever matters.
+ * shortcut: case patterns inside $(...) and here-document bodies are not understood; use the lexer's word rules (wordscan.c) if that ever matters.
  */
 
 struct scan_s
@@ -912,6 +917,7 @@ struct scan_s
   size_t len;                   /* of the unquoted word */
   size_t eq;                    /* how much of that is up to the first '=', 0 if none */
   int parens;                   /* open inside this $( */
+  char closer;                  /* what ends it: ')' for $(, '`', 0 at the top */
   char headq;                   /* the quote open at head, base, eqraw and the cursor */
   char baseq;
   char eqq;
@@ -970,18 +976,24 @@ static void scan_word(const char *line, size_t len, char *word, size_t size, str
           width = 2;
           newq = next == '\'' ? '$' : '"';
         }
-      else if ((s->q == 0 || s->q == '"') && ch == '$' && next == '(' && depth < SCAN_NEST)
+      else if ((s->q == 0 || s->q == '"') && ch == '`' && s->closer == '`' && s->q == 0 && depth > 0)
+        {
+          *s = outer[--depth];
+          ch = '\001';
+        }
+      else if ((s->q == 0 || s->q == '"') && ((ch == '$' && next == '(') || ch == '`') && depth < SCAN_NEST)
         {
           outer[depth++] = *s;
+          s->closer = ch == '`' ? '`' : ')';
           s->from += s->len;
           s->len = s->eq = 0;
           s->parens = 0;
           s->q = s->headq = s->baseq = 0;
-          s->start = s->head = s->base = s->cmd = i + 2;
-          i++;
+          s->start = s->head = s->base = s->cmd = i + (ch == '`' ? 1 : 2);
+          i += ch == '`' ? 0 : 1;
           continue;
         }
-      else if (s->q == 0 && ch == ')' && depth > 0 && s->parens == 0)
+      else if (s->q == 0 && ch == ')' && depth > 0 && s->closer == ')' && s->parens == 0)
         {
           *s = outer[--depth];
           ch = '\001';          /* in the outer word: something no name matches */
@@ -1061,9 +1073,12 @@ static void scan_word(const char *line, size_t len, char *word, size_t size, str
  */
 
 int vash_complete(const char *line, int len, char *ins, int inslen, int *del,
-                size_t *skip, int *quote, vash_comp_cand_f list, void *ctx)
+                size_t *skip, int *quote, int *after, vash_comp_cand_f list, void *ctx)
 {
   struct scan_s s;
+  char rest[256];
+  size_t restraw = 0;
+  size_t restlen = 0;
   struct cands_s c;
   struct gen_s g;
   size_t have;
@@ -1081,6 +1096,7 @@ int vash_complete(const char *line, int len, char *ins, int inslen, int *del,
   *skip = 0;
 
   *quote = 0;
+  *after = 0;
   scan_word(line, (size_t)len, word, sizeof(word), &s);
   if (s.toolong)
     {
@@ -1089,6 +1105,42 @@ int vash_complete(const char *line, int len, char *ins, int inslen, int *del,
 
   w = line + s.start;
   wlen = s.len;
+
+  /* What follows the cursor in this word, up to a '/' (the next path component): a
+   * candidate has to end with it, and replaces it, so "docu|.txt" becomes "document.txt".
+   */
+
+  {
+    char q = s.q;
+    size_t e = (size_t)len;
+
+    for (; line[e] != '\0' && restlen + 1 < sizeof(rest); e++)
+      {
+        char ch = line[e];
+
+        if (ch == '/' || (q == 0 && strchr(" \t\n;&|<>()", ch) != NULL))
+          {
+            break;
+          }
+
+        if (ch == '\\' && q != '\'' && line[e + 1] != '\0')
+          {
+            ch = line[++e];
+          }
+        else if (q != 0 ? ch == (q == '$' ? '\'' : q) : (ch == '\'' || ch == '"'))
+          {
+            q = q != 0 ? 0 : ch;
+            continue;
+          }
+
+        rest[restlen++] = ch;
+      }
+
+    rest[restlen] = '\0';
+    restraw = e - (size_t)len;
+    c.rest = rest;
+    c.restlen = restlen;
+  }
 
   /* Command position: first word, or right after | ; & ( */
 
@@ -1148,6 +1200,12 @@ int vash_complete(const char *line, int len, char *ins, int inslen, int *del,
             }
 
           cands_free(&c);
+        }
+
+      if (c.n == 0 && c.restlen > 0 && !c.oom && !g.by_spec)
+        {
+          c.restlen = restraw = 0;               /* nothing ends like that: complete up to the cursor only */
+          continue;
         }
 
       if (c.n > 0 || c.oom || g.by_spec || s.eq == 0 || g.word != word)
@@ -1219,9 +1277,11 @@ int vash_complete(const char *line, int len, char *ins, int inslen, int *del,
       have = 0;
     }
 
-  if (*quote != 0 && line[len] == (*quote == '$' ? '\'' : *quote))
+  *after = (int)restraw;                /* these bytes of the line go, the candidate has them */
+  if (n == 1 && c.e[0].suffix != '\0' && (line[len + *after] == c.e[0].suffix ||
+      (c.e[0].suffix == ' ' && line[len + *after] == '\t')))
     {
-      *quote |= VASH_Q_CLOSED;
+      (*after)++;                       /* the space or '/' that follows is the one it adds */
     }
 
   if (g.var)
@@ -1262,6 +1322,7 @@ int vash_complete(const char *line, int len, char *ins, int inslen, int *del,
           common = k;
         }
 
+      common = common > c.restlen ? common - c.restlen : 0;   /* the rest is in the line already */
       while (common > 0 && (c.e[0].name[common] & 0xc0) == 0x80)
         {
           common--;                             /* not in the middle of a UTF-8 character */

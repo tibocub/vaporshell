@@ -582,6 +582,10 @@ def _():
         assert got == [want], (typed, got, s.screen())
     s.type('a "$(echo sub/my'); s.send("\t")                 # inside "$(", a new word
     assert s.screen()[-1].endswith('a "$(echo sub/my\\ file'), s.screen()
+    s.send(END); s.send(CTRL("U")); s.type("a `echo sub/my"); s.send("\t")    # and inside backquotes
+    assert s.screen()[-1].endswith("a `echo sub/my\\ file"), s.screen()
+    s.send(END); s.send(CTRL("U")); s.type("a `echo q` sub/my"); s.send("\t")   # a word after them is a word again
+    assert s.screen()[-1].endswith("a `echo q` sub/my\\ file"), s.screen()
     s.close()
 
 
@@ -609,6 +613,38 @@ def _():
         got = open(os.path.join(d, "out")).read().strip()
         os.remove(os.path.join(d, "out"))
         assert got == want, (typed, got, want)
+    s.close()
+
+
+@test("Tab in the middle of a command line completes the word at the cursor")
+def _():
+    d = os.path.join(TMP, "midline"); os.makedirs(os.path.join(d, "dir one"), exist_ok=True)
+    for n in ("beta", "document.txt", "x1.c", "x2.c", "dir one/f"):
+        open(os.path.join(d, n), "w").close()
+    s = shell(cwd=d, env={"VASH_AUTOSUGGEST": "0"})
+    for typed, left, tabs, extra, want in (
+            ("ls be z", 2, 1, "", "$ ls beta z"),                         # the space after is the one it adds
+            ("ls docu.txt", 4, 1, "", "$ ls document.txt"),               # the rest of the word is matched, not duplicated
+            ("ls docu.txt", 4, 1, "X", "$ ls document.txt X"),            # and the cursor is after it
+            ("ls doc.pdf", 4, 1, "", "$ ls document.txt .pdf"),           # nothing ends that way: as before
+            ('ls "doc" z', 3, 1, "", '$ ls "document.txt" z'),
+            ("ls di/f", 2, 1, "", "$ ls dir\\ one/f"),                      # the '/' that follows is the one it adds
+            ("cat be | wc", 5, 1, "", "$ cat beta | wc"),
+            ("ech beta", 5, 1, "", "$ echo beta"),
+            ("ls x.c", 2, 2, "", "$ ls x1.c"),                            # a menu choice replaces the rest too
+            ("ls x.c", 2, 3, "", "$ ls x2.c")):
+        s.send(END); s.send(CTRL("U")); s.type(typed)
+        for _ in range(left):
+            s.send(LEFT)
+        for _ in range(tabs):
+            s.send("\t")
+        if extra:
+            s.type(extra)
+        assert s.screen()[0] == want, (typed, tabs, s.screen())
+        if tabs > 1:
+            s.send("\x1b")                                    # Esc puts the word back, cursor before its rest
+            s.type("Z")
+            assert s.screen()[0] == "$ ls xZ.c", s.screen()
     s.close()
 
 

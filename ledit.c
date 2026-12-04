@@ -146,6 +146,7 @@ struct menu_s                   /* the completion menu under the line */
   size_t at;                    /* where the tails go in the line */
   size_t inslen;                /* bytes of the chosen tail now in the line */
   size_t del;                   /* typed bytes before 'at' that the first choice replaces */
+  size_t after;                 /* and bytes after it */
   char *orig;                   /* ...and what they were, to put back */
   bool replaced;                /* they are gone from the line */
 };
@@ -1715,12 +1716,12 @@ static void menu_choose(struct ed_s *e, int sel)
   int vis = menu_visible(e);
 
   sel = (sel % m->n + m->n) % m->n;
-  if (m->del > 0 && !m->replaced)
+  if ((m->del > 0 || m->after > 0) && !m->replaced)
     {
-      m->orig = vash_xmalloc(m->del + 1);               /* a looser match: the typed word goes */
-      memcpy(m->orig, e->b.s + m->at - m->del, m->del);
-      m->orig[m->del] = '\0';
-      erase(e, m->at - m->del, m->at, false, false);
+      m->orig = vash_xmalloc(m->del + m->after + 1);    /* a looser match, or the rest of the word: it goes */
+      memcpy(m->orig, e->b.s + m->at - m->del, m->del + m->after);
+      m->orig[m->del + m->after] = '\0';
+      erase(e, m->at - m->del, m->at + m->after, false, false);
       m->at -= m->del;
       m->replaced = true;
     }
@@ -1764,6 +1765,7 @@ static void complete(struct ed_s *e, int dir)
   int del;
   size_t skip;
   int quote;
+  int after;
   int n;
 
   if (e->menu.n > 0)
@@ -1778,7 +1780,7 @@ static void complete(struct ed_s *e, int dir)
 
     memcpy(all, g_ctx != NULL ? g_ctx : "", g_ctxlen);
     memcpy(all + g_ctxlen, text(e), tl + 1);
-    n = vash_complete(all, (int)(g_ctxlen + e->pos), ins, sizeof(ins), &del, &skip, &quote, cand_cb, &e->menu);
+    n = vash_complete(all, (int)(g_ctxlen + e->pos), ins, sizeof(ins), &del, &skip, &quote, &after, cand_cb, &e->menu);
     free(all);
   }
 
@@ -1788,10 +1790,10 @@ static void complete(struct ed_s *e, int dir)
       return;
     }
 
-  if (n == 1 && del > 0)
+  if (n == 1 && (del > 0 || after > 0))
     {
       snap(e);
-      erase(e, e->pos - (size_t)del, e->pos, false, false);   /* a looser match replaces the word */
+      erase(e, e->pos - (size_t)del, e->pos + (size_t)after, false, false);   /* a looser match replaces the word */
     }
 
   if (ins[0] != '\0')
@@ -1805,6 +1807,7 @@ static void complete(struct ed_s *e, int dir)
       e->menu.at = e->pos;
       e->menu.sel = -1;
       e->menu.del = (size_t)del;
+      e->menu.after = (size_t)after;
       e->menu.skip = skip;
       e->menu.quote = quote;
     }
@@ -2105,6 +2108,7 @@ static bool run(struct ed_s *e, int cmd, const char *seq, int len)
             if (e->menu.replaced)
               {
                 insert(e, e->menu.orig, strlen(e->menu.orig));
+                e->pos -= e->menu.after;               /* the cursor was before the rest of the word */
               }
 
             menu_free(e);

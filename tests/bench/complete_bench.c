@@ -41,16 +41,17 @@ int main(int argc, char **argv)
   int del;
   size_t skip;
   int quote;
+  int after;
   int i;
 
   shell_init("bench");
   t0 = now_ms();
-  n = vash_complete(line, (int)strlen(line), ins, sizeof(ins), &del, &skip, &quote, count, NULL);
+  n = vash_complete(line, (int)strlen(line), ins, sizeof(ins), &del, &skip, &quote, &after, count, NULL);
   first = now_ms() - t0;
   t0 = now_ms();
   for (i = 0; i < rounds; i++)
     {
-      vash_complete(line, (int)strlen(line), ins, sizeof(ins), &del, &skip, &quote, count, NULL);
+      vash_complete(line, (int)strlen(line), ins, sizeof(ins), &del, &skip, &quote, &after, count, NULL);
     }
 
   printf("\"%s\": %d candidates, first %.2f ms, then %.3f ms each (%d rounds)\n",
