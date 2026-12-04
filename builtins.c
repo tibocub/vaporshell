@@ -2451,9 +2451,9 @@ const struct builtin_s g_vash_builtins[] =
   { "fc",       bi_fc,       false, "fc [-lnr] [first [last]] | fc -s [old=new] [cmd]: list or re-run history entries", VASH_M_ALL },
 #endif
 #ifdef VASH_NO_HISTORY
-  BASH_BI("history", bi_ignore, false, "history [n] | -c | -d offset | -a | -w | -r | -s arg...: the command history")
+  BASH_BI("history", bi_ignore, false, "history [n] | -c | -d offset | -a | -w | -r | -s arg... | -p arg...: the command history")
 #else
-  BASH_BI("history", bi_history, false, "history [n] | -c | -d offset | -a | -w | -r | -s arg...: the command history")
+  BASH_BI("history", bi_history, false, "history [n] | -c | -d offset | -a | -w | -r | -s arg... | -p arg...: the command history")
 #endif
 #ifdef VASH_NO_EDITOR
   BASH_BI("bind", bi_ignore, false, "bind [-lpP] [-r keys] [-x keys:code] [-f file] [keys:command]: the line editor key bindings")

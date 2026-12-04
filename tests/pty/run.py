@@ -1230,6 +1230,21 @@ def _():
     s.close()
 
 
+@test("history expansion: :p shows the line without running it, errors do not run, \\! and quick substitution")
+def _():
+    s = shell(env={"VASH_AUTOSUGGEST": "0"})
+    s.type("echo hello world"); s.send(ENTER)
+    s.type("!!:p"); s.send(ENTER)                                # shown, and now the newest history line
+    s.type("!!:s/hello/bye/"); s.send(ENTER)                     # runs the :p one, as bash does
+    s.type("^bye^again^"); s.send(ENTER)                         # quick substitution on the last line
+    s.type("echo \\!!"); s.send(ENTER)                             # a backslash: no expansion
+    s.type("!zzznotanevent"); s.send(ENTER)                      # an error: nothing runs
+    got = "\n".join(s.screen())
+    assert got.count("hello world") == 3, got                     # run, shown by :p, shown by !!:s
+    assert "bye world" in got and "!!" in got and "event not found" in got and "again world" in got, got
+    s.close()
+
+
 def main():
     global VS
     VS = os.path.abspath(sys.argv[1])

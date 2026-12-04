@@ -53,7 +53,11 @@ char *vash_xstrndup(const char *s, size_t n)
 {
   char *p = vash_xmalloc(n + 1);
 
-  memcpy(p, s, n);
+  if (n > 0)                            /* an empty slice of an empty buffer may be (NULL, 0) */
+    {
+      memcpy(p, s, n);
+    }
+
   p[n] = '\0';
   return p;
 }

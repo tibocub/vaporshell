@@ -3157,14 +3157,21 @@ char *vash_ledit_read(const char *prompt, bool continuation)
     {
       draw(&e, e.prompt, text(&e), e.b.len, e.b.len, NULL, true, NULL);
       put("\r\n");
-      char *x = continuation || g_sh.opt_noH ? NULL : vash_hist_expand(text(&e));
-      const char *t = x != NULL ? x : text(&e);
-      size_t n = x != NULL ? strlen(x) : e.b.len;
+      bool failed = false;
+      bool print_only = false;
+      char *x = continuation || g_sh.opt_noH ? NULL : vash_hist_expand_ex(text(&e), &failed, &print_only);
+      const char *t = x != NULL ? x : (failed ? "" : text(&e));
+      size_t n = x != NULL ? strlen(x) : (failed ? 0 : e.b.len);
 
       if (x != NULL && n > 0)
         {
           put(x);                         /* the line as it will run, like bash */
           put("\r\n");
+        }
+
+      if (print_only || failed)
+        {
+          n = 0;                          /* :p, or an error: stored (:p) but not run */
         }
 
       result = vash_xmalloc(n + 2);

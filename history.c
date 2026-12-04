@@ -239,7 +239,7 @@ void vash_hist_fini(void)
   g_base = 0;
 }
 
-/* history [n] | -c | -d offset | -a | -w | -r | -s arg... */
+/* history [n] | -c | -d offset | -a | -w | -r | -s arg... | -p arg... */
 
 int bi_history(int argc, char **argv)
 {
@@ -350,6 +350,24 @@ int bi_history(int argc, char **argv)
               return 0;
             }
 
+          case 'p':                          /* the expansion of each argument, printed, nothing stored */
+            for (i = 2; i < argc; i++)
+              {
+                bool failed;
+                bool print;
+                char *x = vash_hist_expand_ex(argv[i], &failed, &print);
+
+                if (failed)
+                  {
+                    return 1;                /* the error is printed already */
+                  }
+
+                printf("%s\n", x != NULL ? x : argv[i]);
+                free(x);
+              }
+
+            return 0;
+
           default:
             vash_err("history: %s: invalid option", argv[1]);
             return 2;
@@ -428,6 +446,10 @@ static int hist_words(const char *ev, struct hw_s *w, int max)
   return k;
 }
 
+static char *g_search;                 /* the string of the last !?str? */
+static char *g_match_text;             /* the word the last !?str? found: what % stands for */
+static char g_want_quote;              /* a :q or :x seen: applied once, after the other modifiers */
+static bool g_hist_print;              /* a :p was seen in this line */
 static char *g_sub_old;
 static char *g_sub_new;
 
@@ -443,7 +465,7 @@ static size_t hist_modify(struct sbuf_s *o, size_t from, const char *p, bool *ba
   struct sbuf_s r;
   char m;
 
-  if (*p == 'g')
+  if (*p == 'g' || *p == 'a')           /* :a is :g */
     {
       global = true;
       used++;
@@ -470,15 +492,18 @@ static size_t hist_modify(struct sbuf_s *o, size_t from, const char *p, bool *ba
         }
       else
         {
-          sb_adds(&r, dot != NULL ? dot : "");
+          sb_adds(&r, dot != NULL ? dot : text);        /* bash: no suffix, no change */
         }
     }
-  else if (m == 'q')
+  else if (m == 'q' || m == 'x')         /* quote the whole (q) or each word (x), once, at the end */
     {
-      char *qd = vash_quote_word(text);
-
-      sb_adds(&r, qd);
-      free(qd);
+      g_want_quote = m;
+      sb_adds(&r, text);
+    }
+  else if (m == 'p')                     /* show it, do not run it */
+    {
+      g_hist_print = true;
+      sb_adds(&r, text);
     }
   else if (m == 's' || m == '&')
     {
@@ -486,27 +511,55 @@ static size_t hist_modify(struct sbuf_s *o, size_t from, const char *p, bool *ba
         {
           char d = p[used];
           const char *a = p + used + 1;
-          const char *e1 = d != '\0' ? strchr(a, d) : NULL;
+          const char *e1 = a;
           const char *e2;
+          const char *k;
           struct sbuf_s so;
           struct sbuf_s sn;
 
-          if (e1 == NULL)
+          if (d == '\0')                 /* a bare :s does nothing */
+            {
+              sb_adds(&r, text);
+              goto done;
+            }
+
+          for (; *e1 != '\0' && *e1 != d; e1++)       /* \d is the delimiter itself */
+            {
+              e1 += *e1 == '\\' && e1[1] != '\0' ? 1 : 0;
+            }
+
+          if (*e1 == '\0')
             {
               *bad = true;
               goto out;
             }
 
-          e2 = strchr(e1 + 1, d);
+          for (e2 = e1 + 1; *e2 != '\0' && *e2 != d; e2++)
+            {
+              e2 += *e2 == '\\' && e2[1] != '\0' ? 1 : 0;
+            }
+
           sb_init(&so);
           sb_init(&sn);
-          sb_addn(&so, a, (size_t)(e1 - a));
-          sb_addn(&sn, e1 + 1, e2 != NULL ? (size_t)(e2 - e1 - 1) : strlen(e1 + 1));
+          for (k = a; k < e1; k++)
+            {
+              k += *k == '\\' && k[1] == d && k + 1 < e1 ? 1 : 0;
+              sb_addc(&so, *k);
+            }
+
+          sb_addn(&sn, e1 + 1, (size_t)(e2 - e1 - 1));
+          e2 = *e2 == '\0' ? NULL : e2;
           free(g_sub_old);
           free(g_sub_new);
           g_sub_old = sb_take(&so);
           g_sub_new = sb_take(&sn);
           used = (size_t)((e2 != NULL ? e2 + 1 : e1 + 1 + strlen(e1 + 1)) - p);
+        }
+
+      if ((g_sub_old == NULL || g_sub_old[0] == '\0') && g_search != NULL)
+        {
+          free(g_sub_old);
+          g_sub_old = vash_xstrdup(g_search);          /* an empty old string: the last !?str? */
         }
 
       if (g_sub_old == NULL || g_sub_old[0] == '\0')
@@ -561,6 +614,7 @@ static size_t hist_modify(struct sbuf_s *o, size_t from, const char *p, bool *ba
       goto out;
     }
 
+done:
   o->len = from;
   sb_adds(o, r.s != NULL ? r.s : "");
   if (o->s != NULL)
@@ -621,7 +675,7 @@ static const char *hist_event(struct sbuf_s *o, const char *p, size_t *len)
       q++;
       have_spec = true;
     }
-  else if (*q != '\0' && strchr("^$*%", *q) != NULL)
+  else if (*q != '\0' && strchr("^$*%-", *q) != NULL)
     {
       have_spec = true;
     }
@@ -644,9 +698,15 @@ static const char *hist_event(struct sbuf_s *o, const char *p, size_t *len)
                   last = (int)strtol(q, &e, 10);
                   q = e;
                 }
+              else if (*q == '$')
+                {
+                  last = nw - 1;
+                  q++;
+                }
               else
                 {
-                  last = nw - 2;
+                  last = nw - 2;                 /* "n-": up to, not including, the last word */
+                  empty_ok = true;
                 }
             }
           else if (*q == '*')
@@ -661,18 +721,46 @@ static const char *hist_event(struct sbuf_s *o, const char *p, size_t *len)
 
           q++;
           first = 0;
-          last = (int)strtol(q, &e, 10);
-          q = e;
+          if (isdigit((unsigned char)*q))
+            {
+              last = (int)strtol(q, &e, 10);
+              q = e;
+            }
+          else if (*q == '$')
+            {
+              last = nw - 1;
+              q++;
+            }
+          else
+            {
+              last = nw - 2;                     /* ":-": all but the last word */
+              empty_ok = true;
+            }
         }
       else if (*q == '^')
         {
           first = last = 1;
           q++;
+          if (*q == '*')                   /* ^* is 1* */
+            {
+              last = nw - 1;
+              q++;
+            }
+          else if (*q == '^')              /* bash takes one more ^ along: !^^ is !^ */
+            {
+              q++;
+            }
         }
       else if (*q == '$')
         {
           first = last = nw - 1;
           q++;
+          if (nw == 0)
+            {
+              empty_ok = true;             /* nothing to take a last word from: empty, not an error */
+              first = 1;
+              last = 0;
+            }
         }
       else if (*q == '*')
         {
@@ -682,15 +770,22 @@ static const char *hist_event(struct sbuf_s *o, const char *p, size_t *len)
           if (nw < 2)
             {
               empty_ok = true;         /* "!*" with no arguments is empty, not an error */
+              first = 1;
               last = 0;
             }
         }
+      else if (*q == '%')
+        {
+          q++;                           /* the word the last !?str? matched; none: empty */
+          sb_adds(o, g_match_text != NULL ? g_match_text : "");
+          goto modifiers;
+        }
       else
         {
-          return msg;                  /* %: needs the last !?str? word, not done */
+          return msg;
         }
 
-      if (first < 0 || last >= nw || last < first - 1 || (last == first - 1 && !empty_ok))
+      if (first < 0 || (last >= nw && !empty_ok) || last < first - 1 || (last == first - 1 && !empty_ok))
         {
           *len = (size_t)(q - p);
           return msg;
@@ -711,6 +806,7 @@ static const char *hist_event(struct sbuf_s *o, const char *p, size_t *len)
       sb_adds(o, ev);
     }
 
+modifiers:
   for (; *q == ':'; )
     {
       bool bad = false;
@@ -718,16 +814,55 @@ static const char *hist_event(struct sbuf_s *o, const char *p, size_t *len)
 
       if (u == 0)
         {
-          if (bad)
-            {
-              *len = (size_t)(q - p);
-              return "modifier failed";
-            }
-
-          break;
+          *len = (size_t)(q - p);
+          return bad ? "modifier failed" : "unrecognized history modifier";
         }
 
       q += 1 + u;
+    }
+
+  if (g_want_quote != 0)
+    {
+      char *text = vash_xstrndup(o->s + from, o->len - from);
+      struct sbuf_s r;
+      char *qd;
+
+      sb_init(&r);
+      if (g_want_quote == 'q')
+        {
+          qd = vash_quote_word(text);
+          sb_adds(&r, qd);
+          free(qd);
+        }
+      else                              /* x: each blank-separated field, empty ones too, like bash */
+        {
+          const char *t = text;
+
+          for (; ; )
+            {
+              size_t n = strcspn(t, " \t\n");
+              char *word = vash_xstrndup(t, n);
+
+              qd = vash_quote_word(word);
+              sb_adds(&r, qd);
+              free(qd);
+              free(word);
+              t += n;
+              if (*t == '\0')
+                {
+                  break;
+                }
+
+              sb_addc(&r, ' ');
+              t++;
+            }
+        }
+
+      o->len = from;
+      sb_adds(o, r.s != NULL ? r.s : "");
+      sb_free(&r);
+      free(text);
+      g_want_quote = 0;
     }
 
   *len = (size_t)(q - p);
@@ -769,7 +904,7 @@ static const char *find_event(const char *p, size_t *len)
     }
   else
     {
-      n = strcspn(q, " \t\n;|&()<>'\"$^*:");
+      n = strcspn(q, " \t\n;|&()<>'\"$^*:%-");
       *len = n + 1;
     }
 
@@ -782,6 +917,30 @@ static const char *find_event(const char *p, size_t *len)
         }
     }
 
+  if (p[1] == '?' && n > 0)
+    {
+      free(g_search);
+      g_search = vash_xstrdup(pat);
+    }
+
+  if (i >= 0 && n > 0 && p[1] == '?')
+    {
+      struct hw_s hw[128];
+      const char *hit = strstr(g_hist[i], pat);
+      int nwords = hist_words(g_hist[i], hw, 128);
+      int k;
+
+      free(g_match_text);
+      g_match_text = NULL;
+      for (k = 0; k < nwords; k++)
+        {
+          if (hit >= hw[k].s && hit < hw[k].s + hw[k].n)
+            {
+              g_match_text = vash_xstrndup(hw[k].s, hw[k].n);
+            }
+        }
+    }
+
   free(pat);
   return i >= 0 && n > 0 ? g_hist[i] : NULL;
 }
@@ -791,34 +950,52 @@ static const char *find_event(const char *p, size_t *len)
  * Single quotes and a backslash turn it off.
  */
 
+char *vash_hist_expand_ex(const char *line, bool *failed, bool *print_only);
+
 char *vash_hist_expand(const char *line)
+{
+  bool failed;
+  bool print;
+  char *x = vash_hist_expand_ex(line, &failed, &print);
+
+  if (failed)
+    {
+      free(x);
+      return vash_xstrdup("");
+    }
+
+  return x;
+}
+
+/* The same, with the error and :p told apart from an expansion that is empty. */
+
+char *vash_hist_expand_ex(const char *line, bool *failed, bool *print_only)
 {
   struct sbuf_s o;
   bool sq = false;
   bool dq = false;
   bool changed = false;
   const char *p = line;
+  const char *ev_end = line;                  /* where the last event ended: its $ or * is not text */
 
+  *failed = false;
+  g_hist_print = false;
+  g_want_quote = 0;
   sb_init(&o);
-  if (line[0] == '^' && g_n > 0)
+  if (line[0] == '^' && g_n > 0)             /* ^old^new^rest is !!:s^old^new^ and rest */
     {
-      const char *mid = strchr(line + 1, '^');
-      const char *last = g_hist[g_n - 1];
-      char *old = mid != NULL ? vash_xstrndup(line + 1, (size_t)(mid - line - 1)) : NULL;
-      const char *at = old != NULL && *old != '\0' ? strstr(last, old) : NULL;
+      char *q = vash_xmalloc(strlen(line) + 5);
+      bool f2;
+      bool p2;
+      char *x;
 
-      if (at == NULL)
-        {
-          vash_err("%s: substitution failed", line);
-          free(old);
-          return vash_xstrdup("");
-        }
-
-      sb_addn(&o, last, (size_t)(at - last));
-      sb_addn(&o, mid + 1, strcspn(mid + 1, "^"));
-      sb_adds(&o, at + strlen(old));
-      free(old);
-      return sb_take(&o);
+      sprintf(q, "!!:s%s", line);
+      x = vash_hist_expand_ex(q, &f2, &p2);
+      free(q);
+      *failed = f2;
+      *print_only = p2;
+      sb_free(&o);
+      return x;
     }
 
   while (*p != '\0')
@@ -833,6 +1010,15 @@ char *vash_hist_expand(const char *line)
           continue;
         }
 
+      if (c == '#' && !sq && !dq && (p == line || p[-1] == ' ' || p[-1] == '\t'))
+        {
+          size_t k = strcspn(p, "\n");          /* a comment: no expansion in it */
+
+          sb_addn(&o, p, k);
+          p += k;
+          continue;
+        }
+
       if (c == '\'' && !dq)
         {
           sq = !sq;
@@ -842,7 +1028,11 @@ char *vash_hist_expand(const char *line)
           dq = !dq;
         }
 
-      if (c != '!' || sq || p[1] == '\0' || strchr(" \t\n=(", p[1]) != NULL)
+      if (c != '!' || sq || p[1] == '\0' || strchr(" \t\n\r=;&()|<>", p[1]) != NULL ||
+          (p > line && p[-1] == '\\') ||                  /* bash: no expansion right after any backslash */
+          (p - line > 1 && p[-1] == '$' && p - 1 >= ev_end) ||   /* ... nor in $! (not at the very start) */
+          (p[1] != '!' && ((p > line && p[-1] == '[' && strchr(p + 1, ']') != NULL) ||     /* [!a-z] and ${!name} */
+                           (p - line > 1 && p[-1] == '{' && p[-2] == '$' && strchr(p + 1, '}') != NULL))))
         {
           sb_addc(&o, c);
           p++;
@@ -856,21 +1046,24 @@ char *vash_hist_expand(const char *line)
           {
             vash_err("%.*s: %s", (int)len, p, err);
             sb_free(&o);
-            return vash_xstrdup("");
+            *failed = true;
+            return NULL;
           }
       }
 
       changed = true;
       p += len;
+      ev_end = p;
     }
 
+  *print_only = g_hist_print;
   if (!changed)
     {
       sb_free(&o);
       return NULL;
     }
 
-  return sb_take(&o);
+  return o.s != NULL ? sb_take(&o) : vash_xstrdup("");
 }
 
 /* An entry named by number (negative: from the end) or by its first characters. */

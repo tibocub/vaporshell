@@ -182,7 +182,19 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         break;
 
       case 4:
-        free(vash_hist_expand(s));
+        if (vash_hist_count() == 0)             /* something for the events to find */
+          {
+            vash_hist_add("echo a/b/c.tar.gz  d.txt ");
+            vash_hist_add("printf \"%s %s\\n\" 'x y' z | wc -l");
+            vash_hist_add("ls");
+          }
+
+        {
+          bool failed;
+          bool print;
+
+          free(vash_hist_expand_ex(s, &failed, &print));
+        }
         break;
 
       case 5:
